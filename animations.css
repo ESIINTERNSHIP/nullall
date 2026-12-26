@@ -1,0 +1,389 @@
+/* ============================================================
+   NullAll — animations.css
+   Classic red-white theme + full-power animation layer.
+   Loaded AFTER style.css, so token overrides win the cascade.
+   Everything here respects prefers-reduced-motion.
+   ============================================================ */
+
+/* ============ A. CLASSIC RED-WHITE THEME (tokens) ============ */
+/* Light: white canvas, classic red accent, black header. */
+:root[data-theme="light"]{
+  --accent:#c8102e;
+  --accent-emphasis:#a80e26;
+  --primary:#c8102e;
+  --primary-hover:#b00e28;
+  --primary-active:#980d22;
+  --topic-bg:#ffe9ea;
+  --topic-hover:#c8102e;
+  --flash-bg:#ffe9ea;
+  --flash-border:rgba(200,16,46,.35);
+  --count-bg:rgba(200,16,46,.08);
+  --focus-ring:rgba(200,16,46,.35);
+}
+/* Dark: near-black canvas with the same classic red. */
+:root[data-theme="dark"]{
+  --accent:#f85149;
+  --accent-emphasis:#ff6b63;
+  --primary:#c8102e;
+  --primary-hover:#e01232;
+  --primary-active:#a80e26;
+  --topic-bg:rgba(248,81,73,.14);
+  --topic-hover:#f85149;
+  --flash-bg:rgba(248,81,73,.14);
+  --flash-border:rgba(248,81,73,.45);
+  --count-bg:rgba(248,81,73,.1);
+  --focus-ring:rgba(248,81,73,.4);
+}
+
+/* Classic header: keep the black bar, add the red signature line. */
+header.site{position:relative}
+header.site::after{
+  content:"";display:block;height:3px;
+  background:linear-gradient(90deg,#c8102e 0%,#ff4d57 30%,#c8102e 60%,#7e0a1d 100%);
+  background-size:200% 100%;
+  animation:fxHeaderLine 8s linear infinite;
+}
+@keyframes fxHeaderLine{to{background-position:200% 0}}
+
+/* ============ B. ANIMATION ENGINE ============ */
+/* Ripple targets: every button gets a click ripple (span.fx-ripple
+   is injected by app.js). Buttons need a stable clipping box.     */
+.btn,button,.person-card,.settings-nav-item{
+  position:relative;
+  overflow:hidden;
+  -webkit-tap-highlight-color:transparent;
+}
+.fx-ripple{
+  position:absolute;border-radius:50%;pointer-events:none;
+  background:currentColor;opacity:.22;
+  transform:scale(0);
+  animation:fxRipple .6s cubic-bezier(.16,1,.3,1) forwards;
+}
+@keyframes fxRipple{to{transform:scale(1);opacity:0}}
+
+/* View switches: smooth rise-in instead of the plain fade. */
+#view-home:not(.hidden) .home-main,
+#view-detail:not(.hidden),#view-profile:not(.hidden),
+#view-settings:not(.hidden),#view-upload:not(.hidden),
+#view-auth:not(.hidden),#view-how:not(.hidden){
+  animation:fxViewIn .38s cubic-bezier(.16,1,.3,1) both;
+}
+@keyframes fxViewIn{
+  from{opacity:0;transform:translateY(16px) scale(.996)}
+  to{opacity:1;transform:none}
+}
+
+/* Stagger entrance: app.js assigns --i to each new item. */
+.fx-in{
+  animation:fxItemIn .55s cubic-bezier(.16,1,.3,1) both;
+  animation-delay:calc(var(--i,0)*60ms);
+}
+@keyframes fxItemIn{
+  from{opacity:0;transform:translateY(14px)}
+  to{opacity:1;transform:none}
+}
+
+/* Tool cards: classic lift + red edge on hover. */
+.tool-card{
+  transition:transform .25s cubic-bezier(.16,1,.3,1),box-shadow .25s ease,border-color .25s ease;
+  border-left:3px solid transparent;
+}
+.tool-card:hover{
+  transform:translateY(-3px);
+  box-shadow:0 12px 28px rgba(200,16,46,.12);
+  border-left-color:var(--accent);
+}
+.tool-card:hover .repo-title h3 button{color:var(--accent)}
+.repo-title h3 button{transition:color .18s ease}
+
+/* Person cards: subtle lift + ring. */
+.person-card{
+  transition:transform .2s cubic-bezier(.16,1,.3,1),box-shadow .2s ease,border-color .2s ease;
+}
+.person-card:hover{
+  transform:translateY(-2px);
+  box-shadow:0 8px 20px rgba(200,16,46,.12);
+  border-color:var(--accent);
+}
+
+/* Topic chips: classic red fill on hover. */
+.topic-chip{transition:background-color .18s ease,color .18s ease,border-color .18s ease,transform .18s ease}
+.topic-chip:hover{
+  background:var(--accent);color:#fff;border-color:var(--accent);
+  transform:translateY(-1px);
+}
+
+/* Buttons: hover lift + shine sweep on solid red buttons. */
+.btn{transition:transform .16s ease,box-shadow .16s ease,background-color .16s ease,border-color .16s ease,color .16s ease}
+.btn:hover{transform:translateY(-1px)}
+.btn:active{transform:translateY(0) scale(.985)}
+.btn-red,.btn-danger,.btn-new,.btn-primary{
+  overflow:hidden;
+}
+.btn-red::before,.btn-danger::before,.btn-new::before{
+  content:"";position:absolute;top:0;left:-80%;width:50%;height:100%;
+  background:linear-gradient(105deg,transparent,rgba(255,255,255,.35),transparent);
+  transform:skewX(-20deg);
+  transition:left .55s ease;
+  pointer-events:none;
+}
+.btn-red:hover::before,.btn-danger:hover::before,.btn-new:hover::before{left:130%}
+
+/* Nav links: sliding red underline. */
+nav.main button{position:relative;overflow:visible;transition:color .18s ease}
+nav.main button::after{
+  content:"";position:absolute;left:8px;right:8px;bottom:-4px;height:2px;
+  background:var(--accent);border-radius:2px;
+  transform:scaleX(0);transform-origin:left;
+  transition:transform .25s cubic-bezier(.16,1,.3,1);
+}
+nav.main button:hover::after,nav.main button[aria-current="true"]::after{transform:scaleX(1)}
+
+/* Search: red glow + grow on focus. */
+.gh-search{transition:box-shadow .25s ease,border-color .25s ease,background-color .25s ease}
+.gh-search:focus-within{
+  border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--focus-ring),0 4px 14px rgba(200,16,46,.12);
+}
+.gh-search input{transition:width .3s cubic-bezier(.16,1,.3,1)}
+@media (min-width:769px){
+  .gh-search input:focus{width:320px}
+}
+#searchKbd{transition:opacity .2s ease,transform .2s ease}
+.gh-search:focus-within #searchKbd{opacity:0;transform:scale(.8)}
+
+/* Logo: glow + tilt on hover. */
+.wordmark{overflow:visible}
+.wordmark .logo-img{transition:transform .35s cubic-bezier(.16,1,.3,1),filter .35s ease}
+.wordmark:hover .logo-img{
+  transform:rotate(-4deg) scale(1.06);
+  filter:drop-shadow(0 0 10px rgba(248,81,73,.65));
+}
+
+/* OWNER gold badge: gentle pulse. */
+.badge-owner{
+  animation:fxBadgePulse 2.6s ease-in-out infinite;
+}
+@keyframes fxBadgePulse{
+  0%,100%{box-shadow:0 0 0 0 rgba(212,167,44,.45)}
+  50%{box-shadow:0 0 0 5px rgba(212,167,44,0)}
+}
+
+/* Notification dot pulse (header bell area, if present). */
+.pulse-dot{
+  display:inline-block;width:8px;height:8px;border-radius:50%;
+  background:var(--accent);flex:none;
+  animation:fxDotPulse 1.6s ease-in-out infinite;
+}
+@keyframes fxDotPulse{
+  0%,100%{box-shadow:0 0 0 0 rgba(200,16,46,.5);transform:scale(1)}
+  50%{box-shadow:0 0 0 6px rgba(200,16,46,0);transform:scale(1.15)}
+}
+
+/* Modals + toast: spring entrance. */
+.modal-back:not(.hidden) .modal{
+  animation:fxModalIn .42s cubic-bezier(.34,1.56,.64,1) both;
+}
+@keyframes fxModalIn{
+  from{opacity:0;transform:translateY(24px) scale(.94)}
+  to{opacity:1;transform:none}
+}
+.toast:not(.hidden){
+  animation:fxToastIn .45s cubic-bezier(.34,1.56,.64,1) both;
+}
+@keyframes fxToastIn{
+  from{opacity:0;transform:translate(-50%,18px) scale(.96)}
+  to{opacity:1;transform:translate(-50%,0) scale(1)}
+}
+
+/* Loading pill + spinners already animate in style.css. */
+.loading-pill{box-shadow:0 8px 24px rgba(200,16,46,.2)}
+
+/* Skeleton shimmer stays; tint it slightly red. */
+.skeleton,.shimmer{position:relative;overflow:hidden}
+
+/* Count-up numbers (app.js animates the text). */
+.cnum{font-variant-numeric:tabular-nums;display:inline-block}
+.cnum.go{animation:fxNumPop .3s ease-out}
+@keyframes fxNumPop{from{transform:scale(1.25);color:var(--accent)}to{transform:scale(1)}}
+
+/* Scroll-reveal (app.js adds .rv then .on). */
+.rv{opacity:0;transform:translateY(18px);
+  transition:opacity .6s ease,transform .6s cubic-bezier(.16,1,.3,1)}
+.rv.on{opacity:1;transform:none}
+
+/* ============ C. HERO (home landing) ============ */
+.hero{
+  position:relative;overflow:hidden;
+  margin:0 0 28px;
+  border:1px solid var(--border-muted);
+  border-radius:16px;
+  background:
+    radial-gradient(1200px 400px at 20% -10%,rgba(200,16,46,.08),transparent 60%),
+    radial-gradient(900px 380px at 90% 120%,rgba(200,16,46,.06),transparent 55%),
+    var(--canvas);
+  padding:clamp(28px,5vw,56px) clamp(20px,4vw,48px);
+}
+.hero .orb{
+  position:absolute;border-radius:50%;filter:blur(46px);
+  opacity:.5;pointer-events:none;
+}
+.hero .orb.o1{width:260px;height:260px;left:-60px;top:-80px;
+  background:radial-gradient(circle,rgba(200,16,46,.28),transparent 70%);
+  animation:fxFloat 9s ease-in-out infinite}
+.hero .orb.o2{width:220px;height:220px;right:-50px;bottom:-90px;
+  background:radial-gradient(circle,rgba(248,81,73,.22),transparent 70%);
+  animation:fxFloat 11s ease-in-out infinite reverse}
+.hero .orb.o3{width:120px;height:120px;right:22%;top:-40px;
+  background:radial-gradient(circle,rgba(200,16,46,.18),transparent 70%);
+  animation:fxFloat 13s ease-in-out infinite 1.2s}
+@keyframes fxFloat{
+  0%,100%{transform:translateY(0) translateX(0)}
+  50%{transform:translateY(18px) translateX(10px)}
+}
+.hero-in{position:relative;z-index:1;max-width:760px}
+.hero-kicker{
+  display:inline-flex;align-items:center;gap:8px;
+  font-size:13px;font-weight:600;letter-spacing:.02em;
+  color:var(--accent);
+  border:1px solid var(--flash-border);background:var(--flash-bg);
+  padding:4px 12px;border-radius:2em;margin:0 0 14px;
+}
+.hero-title{
+  margin:0 0 12px;
+  font-size:clamp(1.7rem,4.6vw,2.9rem);
+  line-height:1.12;font-weight:800;letter-spacing:-.02em;
+  color:var(--fg);
+}
+.grad-text{
+  background:linear-gradient(90deg,#c8102e,#ff4d57,#7e0a1d,#c8102e);
+  background-size:250% 100%;
+  -webkit-background-clip:text;background-clip:text;
+  color:transparent;-webkit-text-fill-color:transparent;
+  animation:fxGradText 6s linear infinite;
+}
+@keyframes fxGradText{to{background-position:250% 0}}
+.hero-sub{
+  margin:0 0 20px;color:var(--muted);
+  font-size:clamp(.95rem,1.6vw,1.05rem);line-height:1.6;
+  max-width:640px;
+}
+.hero-cta{display:flex;gap:12px;flex-wrap:wrap}
+.btn-lg{padding:10px 22px;font-size:15px;min-height:44px}
+
+/* Hero entrance choreography. */
+.hero .hero-kicker{animation:fxItemIn .5s cubic-bezier(.16,1,.3,1) both .05s}
+.hero .hero-title{animation:fxItemIn .55s cubic-bezier(.16,1,.3,1) both .15s}
+.hero .hero-sub{animation:fxItemIn .55s cubic-bezier(.16,1,.3,1) both .28s}
+.hero .hero-cta{animation:fxItemIn .55s cubic-bezier(.16,1,.3,1) both .4s}
+
+/* ============ D. MISC POLISH ============ */
+/* Theme switch: everything cross-fades smoothly. */
+body,.site,.block,.modal,.field input,.field select,.field textarea,
+.tool-card,.person-card,.gh-search,.btn,footer.site{
+  transition-property:background-color,border-color,color,box-shadow;
+  transition-duration:.3s;
+}
+/* Section titles: small red bar that grows in. */
+.section-head h2,.gh-h3{position:relative;padding-left:14px}
+.section-head h2::before,.gh-h3::before{
+  content:"";position:absolute;left:0;top:50%;
+  width:4px;height:60%;border-radius:2px;background:var(--accent);
+  transform:translateY(-50%);
+  animation:fxBarIn .5s cubic-bezier(.16,1,.3,1) both;
+}
+@keyframes fxBarIn{
+  from{transform:translateY(-50%) scaleY(0);opacity:0}
+  to{transform:translateY(-50%) scaleY(1);opacity:1}
+}
+
+/* Issue/release rows slide in when the detail view renders. */
+.release-row,.review{
+  animation:fxItemIn .5s cubic-bezier(.16,1,.3,1) both;
+}
+
+/* Footer: quiet fade on load. */
+footer.site{animation:fxViewIn .6s ease-out both .1s}
+
+/* ============ E. REDUCED MOTION — full stop ============ */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{
+    animation-duration:.01ms!important;
+    animation-iteration-count:1!important;
+    transition-duration:.01ms!important;
+    scroll-behavior:auto!important;
+  }
+  .fx-ripple,.hero .orb{display:none}
+  .rv{opacity:1;transform:none}
+}
+
+/* ============ F. GITHUB-STYLE UPLOAD + README EDITOR ============ */
+/* Drag & drop zone (app.js wraps every file input). */
+.dropzone{
+  position:relative;
+  border:2px dashed var(--border, #d0d7de);
+  border-radius:12px;
+  padding:26px 18px;
+  text-align:center;
+  cursor:pointer;
+  background:var(--canvas-subtle, rgba(127,127,127,.05));
+  transition:border-color .18s ease,background-color .18s ease,box-shadow .18s ease;
+}
+.dropzone:hover,.dropzone:focus-visible{
+  border-color:var(--accent);
+  outline:none;
+  box-shadow:0 0 0 3px var(--focus-ring);
+}
+.dropzone.drag-over{
+  border-color:var(--accent);
+  background:var(--flash-bg);
+  box-shadow:0 0 0 4px var(--focus-ring);
+}
+.dropzone.has-file{border-style:solid;border-color:var(--accent)}
+.dropzone-text{
+  display:flex;flex-direction:column;align-items:center;gap:6px;
+  color:var(--fg);font-weight:600;pointer-events:none;
+  overflow-wrap:anywhere;
+}
+.dropzone-text .octicon{width:28px;height:28px;color:var(--accent)}
+.dropzone-text small{color:var(--muted);font-weight:400}
+.dropzone-input{
+  position:absolute;inset:0;width:100%;height:100%;
+  opacity:0;cursor:pointer;
+}
+/* README Write / Preview tabs, like GitHub. */
+.readme-tabs{
+  display:flex;gap:2px;margin:0 0 -1px;
+}
+.readme-tab{
+  appearance:none;border:1px solid transparent;border-bottom:none;
+  background:transparent;color:var(--muted);
+  font:inherit;font-size:14px;font-weight:600;
+  padding:7px 16px;border-radius:8px 8px 0 0;cursor:pointer;
+}
+.readme-tab:hover{color:var(--fg)}
+.readme-tab.active{
+  color:var(--fg);
+  background:var(--canvas, #fff);
+  border-color:var(--border, #d0d7de);
+  box-shadow:inset 0 2px 0 var(--accent);
+}
+.readme-preview{
+  border:1px solid var(--border, #d0d7de);
+  border-radius:0 8px 8px 8px;
+  padding:16px 20px;min-height:140px;
+  background:var(--canvas, #fff);
+  overflow-wrap:anywhere;
+}
+@media (max-width:640px){
+  .dropzone{padding:20px 12px}
+  .readme-preview{padding:12px 14px}
+}
+/* Header "Sign in" ghost button: style.css .btn rule (later in file)
+   overrides .btn-ghost, and padding:0 + overflow:hidden clipped the
+   text on the black header. Restore the GitHub ghost look. */
+.header-actions .btn-ghost{
+  background:transparent;color:var(--header-fg,#fff);
+  padding:3px 8px;box-shadow:none;
+}
+.header-actions .btn-ghost:hover{background:transparent;color:var(--header-muted,#d0d7de)}

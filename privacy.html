@@ -3,13 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'self'; upgrade-insecure-requests">
 <title>Privacy Policy — NullAll</title>
 <meta name="description" content="NullAll privacy policy. Anonymous tool sharing, private email, tools stored in your own Google Drive.">
 <script>
-(function(){var t='light';try{t=sessionStorage.getItem('nullall_theme')||'light';}catch(e){}if(t!=='dark')t='light';document.documentElement.setAttribute('data-theme',t);})();
+(function(){if(window.top!==window.self){try{window.top.location=window.self.location;}catch(e){}}
+var t='light';try{t=sessionStorage.getItem('nullall_theme')||'light';}catch(e){}if(t!=='dark')t='light';document.documentElement.setAttribute('data-theme',t);})();
 </script>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="animations.css">
 </head>
 <body>
 <header class="site"><div class="wrap header-in">

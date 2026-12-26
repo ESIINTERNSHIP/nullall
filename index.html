@@ -3,16 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://drive.google.com https://*.googleusercontent.com; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://www.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; font-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://drive.google.com https://*.googleusercontent.com; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://www.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; font-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'self'; upgrade-insecure-requests">
 <meta name="color-scheme" id="colorSchemeMeta" content="light">
 <link rel="icon" id="favicon" type="image/png" href="data:,">
 <title>NullAll — Anonymous Tool Sharing</title>
 <meta name="description" content="NullAll is an anonymous tool and project sharing platform. Read as a guest; download and share after login.">
 <script>
-(function(){var t='light';try{t=sessionStorage.getItem('nullall_theme')||'light';}catch(e){}
+(function(){if(window.top!==window.self){try{window.top.location=window.self.location;}catch(e){}}
+var t='light';try{t=sessionStorage.getItem('nullall_theme')||'light';}catch(e){}
 if(t!=='dark')t='light';document.documentElement.setAttribute('data-theme',t);})();
 </script>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="animations.css">
 <script id="gsiScript" src="https://accounts.google.com/gsi/client" async defer onerror="window.__gsiFailed=true"></script>
 </head>
 <body>
@@ -48,6 +50,18 @@ if(t!=='dark')t='light';document.documentElement.setAttribute('data-theme',t);})
    <div class="wrap home-layout" id="homeLayout">
     <aside class="dash-sidebar hidden" id="dashSidebar" aria-label="Your dashboard"></aside>
     <div class="home-main">
+    <section class="hero" id="homeHero" aria-label="NullAll introduction">
+      <div class="orb o1" aria-hidden="true"></div><div class="orb o2" aria-hidden="true"></div><div class="orb o3" aria-hidden="true"></div>
+      <div class="hero-in">
+        <p class="hero-kicker"><span class="pulse-dot" aria-hidden="true"></span>Anonymous &middot; Secure &middot; Owner-reviewed</p>
+        <h1 class="hero-title">Share powerful tools.<br><span class="grad-text">Stay unknown.</span></h1>
+        <p class="hero-sub">NullAll is an anonymous tool and project sharing platform. Files live in the uploader's own Google Drive, every upload passes a backend ownership check, and the Owner reviews each tool before it goes live.</p>
+        <div class="hero-cta">
+          <button class="btn btn-red btn-lg" type="button" data-nav="upload">Upload your tool</button>
+          <button class="btn btn-outline btn-lg" type="button" data-scroll="#toolsSection">Browse tools</button>
+        </div>
+      </div>
+    </section>
     <section class="block gh-tools-block" id="toolsSection">
       <div class="wrap">
         <div class="section-head"><h2 id="toolsHeading">Top 10 Tools</h2><button class="btn btn-red btn-sm" type="button" data-nav="upload">New tool</button></div><span class="hidden" id="homeHeading"></span><span class="hidden" id="homeSub"></span><span class="hidden" id="statTools"></span>
@@ -104,12 +118,17 @@ if(t!=='dark')t='light';document.documentElement.setAttribute('data-theme',t);})
         <div class="field">
           <label for="upDesc">Description</label>
           <textarea id="upDesc" maxlength="2000" placeholder="What does the tool do? How is it used? What does it need to run?"></textarea>
-          <div class="hint">Write it by hand — paste is disabled everywhere except OTP / recovery code fields.</div>
+          <div class="hint">Type or paste freely — paste is blocked only on the Sign-in page.</div>
         </div>
         <div class="field">
           <label for="upReadme">README — detail, install and use</label>
+          <div class="readme-tabs" role="tablist" aria-label="README editor">
+            <button type="button" class="readme-tab active" id="readmeWriteTab" role="tab" aria-selected="true">Write</button>
+            <button type="button" class="readme-tab" id="readmePreviewTab" role="tab" aria-selected="false">Preview</button>
+          </div>
           <textarea id="upReadme" maxlength="8000" placeholder="# Tool name&#10;&#10;What it does, how to install it, how to use it, requirements…"></textarea>
-          <div class="hint">Shown on the tool page like a GitHub README. Headings start with #, lists with -.</div>
+          <div class="readme-preview readme-body hidden" id="upReadmePreview" aria-live="polite"></div>
+          <div class="hint">Type or paste your README like on GitHub, then check it with Preview. Headings start with #, lists with -, **bold**, `code`.</div>
         </div>
         <div class="field">
           <label for="upTopics">Topics / tags</label>
@@ -147,7 +166,7 @@ if(t!=='dark')t='light';document.documentElement.setAttribute('data-theme',t);})
           <label>Tool file (maximum 1 GB)</label>
           <div class="file-pick">
             <input type="file" id="upFile">
-            <div class="hint" id="fileHint">The file goes straight from your browser into your own Google Drive.</div>
+            <div class="hint" id="fileHint">Drag &amp; drop your tool file here, or click to choose it. The file goes straight from your browser into your own Google Drive.</div>
           </div>
         </div>
         <div id="uploadProgress" class="hidden">
@@ -325,7 +344,7 @@ if(t!=='dark')t='light';document.documentElement.setAttribute('data-theme',t);})
         <div class="form-ok" id="verifySentMsg"></div>
         <div class="field"><label for="vfCode">Email OTP — 20 characters</label>
           <input type="text" id="vfCode" class="otp-only" autocomplete="one-time-code" maxlength="20" minlength="20" pattern="[A-Za-z0-9]{20}" placeholder="20-character code: mixed letters and numbers">
-          <div class="hint">Type or paste the 20-character OTP from your email. Paste is allowed in OTP fields only. The OTP expires in 10 minutes.</div></div>
+          <div class="hint">Type or paste the 20-character OTP from your email. The OTP expires in 10 minutes.</div></div>
         <button class="btn btn-signin" type="submit">Verify email &amp; open my account</button>
         <button class="btn btn-outline" type="button" id="resendOtpBtn" style="width:100%;margin-top:10px">Send OTP Again</button>
       </form>
@@ -342,7 +361,7 @@ if(t!=='dark')t='light';document.documentElement.setAttribute('data-theme',t);})
         <div class="form-ok" id="recoverSentMsg"></div>
         <div class="field"><label for="rcCode">Recovery OTP — 20 characters</label>
           <input type="text" id="rcCode" class="otp-only" autocomplete="one-time-code" maxlength="20" minlength="20" pattern="[A-Za-z0-9]{20}" placeholder="20-character code: mixed letters and numbers">
-          <div class="hint">Paste or type the 20-character OTP from your locked email. Paste is allowed in OTP fields only. The OTP expires in 10 minutes.</div></div>
+          <div class="hint">Paste or type the 20-character OTP from your locked email. The OTP expires in 10 minutes.</div></div>
         <div class="field"><label for="rcPassword">New password</label>
           <input type="password" id="rcPassword" maxlength="128" autocomplete="new-password" placeholder="At least 12 characters"></div>
         <button class="btn btn-signin" type="submit">Set new password</button>

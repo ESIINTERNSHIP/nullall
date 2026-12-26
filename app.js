@@ -11,7 +11,7 @@ var GOOGLE_CLIENT_ID = '773946263709-ai6me04ucgnt443982cu838tk6vmn2t2.apps.googl
      updateProfile, listTools, getTool, getProfile, searchProfiles,
      createTool, like, review, follow,
      report, download, share, recoverRequest, recoverReset,
-     setProfileImage, removeProfileImage,
+     setProfileImage, removeProfileImage, startUpload,
      adminList, adminApprove, adminRemove, adminSetVip
    Session token lives in sessionStorage only — never in
    localStorage and never in cookies.
@@ -89,6 +89,11 @@ function esc(s){
   });
 }
 function num(v){ var n = Number(v); return isFinite(n) ? n : 0; }
+/* Animated stat number: app.js FX engine 0 se target tak ginta hai. */
+function cnum(v){
+  var n = num(v);
+  return '<span class="cnum" data-v="' + n + '">' + n + '</span>';
+}
 function fmtSize(bytes){
   bytes = Number(bytes) || 0;
   if (!bytes) return '0 B';
@@ -560,11 +565,11 @@ function toolCard(t){
     topicChips(t.topics) +
     '<div class="tool-meta">' +
       (t.language ? '<span><span class="lang-dot" aria-hidden="true"></span>' + esc(t.language) + '</span>' : '') +
-      '<span class="meta-ic">' + icon('star') + num(t.stars) + '</span>' +
-      '<span class="meta-ic">' + icon('eye') + num(t.views) + ' views</span>' +
-      '<span class="meta-ic">' + icon('download') + num(t.downloads) + '</span>' +
-      '<span class="meta-ic">' + icon('heart') + num(t.likes) + '</span>' +
-      '<span class="meta-ic">' + icon('bell') + 'Watching ' + num(t.watchers) + '</span>' +
+      '<span class="meta-ic">' + icon('star') + cnum(t.stars) + '</span>' +
+      '<span class="meta-ic">' + icon('eye') + cnum(t.views) + ' views</span>' +
+      '<span class="meta-ic">' + icon('download') + cnum(t.downloads) + '</span>' +
+      '<span class="meta-ic">' + icon('heart') + cnum(t.likes) + '</span>' +
+      '<span class="meta-ic">' + icon('bell') + 'Watching ' + cnum(t.watchers) + '</span>' +
       (t.version ? '<span>v' + esc(t.version) + '</span>' : '') +
       '<span>' + fmtSize(t.fileSize) + '</span>' +
       '<span>Updated ' + fmtDate(t.createdAt) + '</span>' +
@@ -888,14 +893,16 @@ function renderDetail(){
     var start = ensureDriveToken();
     start.then(function(){ return findOrCreateUserFolder(state.user.username); })
       .then(function(folderId){
-        return resumableUpload(file, folderId, function(p){
-          btn.innerHTML = spinnerHtml('Uploading new version… ' + p + '%');
+        return getUploadProof('release').then(function(proof){
+          return resumableUpload(file, folderId, function(p){
+            btn.innerHTML = spinnerHtml('Uploading new version… ' + p + '%');
+          }, {nullallProof: proof}).then(function(fileId){ return {fileId:fileId, proof:proof}; });
         });
       })
-      .then(function(fileId){ return makeFileAnyoneReader(fileId); })
-      .then(function(fileId){
+      .then(function(up){ return makeFileAnyoneReader(up.fileId).then(function(){ return up; }); })
+      .then(function(up){
         return api('addRelease', {toolId:t.id, version:version, notes:notes,
-          fileId:fileId, fileName:file.name, fileSize:file.size});
+          fileId:up.fileId, fileName:file.name, fileSize:file.size, proof:up.proof});
       })
       .then(function(){
         toast('Version ' + version + ' published. Watchers have been notified.');
@@ -1595,7 +1602,18 @@ function findOrCreateUserFolderInner(username, q){
       });
     });
 }
-function resumableUpload(file, folderId, onProgress){
+/* Backend ek single-use challenge deta hai (startUpload action);
+   ye file ke Drive properties mein likha jata hai aur submit par
+   backend DriveApp se verify karta hai — sirf asal uploader hi
+   apni file submit kar sakta hai, jhoota size/naam reject hota. */
+function getUploadProof(purpose){
+  return api('startUpload', {purpose:purpose}).then(function(res){
+    var proof = String(res.proof || '');
+    if (!proof) throw new Error('Upload check start nahi ho saka. Dobara try karo.');
+    return proof;
+  });
+}
+function resumableUpload(file, folderId, onProgress, appProps){
   return driveFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
     method:'POST',
     headers:{
@@ -1603,7 +1621,17 @@ function resumableUpload(file, folderId, onProgress){
       'X-Upload-Content-Type': file.type || 'application/octet-stream',
       'X-Upload-Content-Length': String(file.size)
     },
-    body:JSON.stringify({name:file.name, parents:[folderId]})
+    body:(function(){
+      var meta = {name:file.name, parents:[folderId]};
+      /* Upload ownership proof. NOTE: Drive "properties" (not
+         appProperties) — appProperties are private to the app that
+         set them, and the backend is a different app, so it could
+         never read them. properties are readable by the backend
+         check; the challenge is single-use and tied to the
+         uploader's session, so reading it gains an attacker nothing. */
+      if (appProps) meta.properties = appProps;
+      return JSON.stringify(meta);
+    })()
   }).then(function(r){
     if (r.status === 403) throw new Error('Google Drive refused the upload (403). Your Drive may be full or the permission was denied. Free some space or reconnect Drive, then try again.');
     var sessionUri = r.headers.get('Location');
@@ -1742,15 +1770,23 @@ function uploadProfileImage(file, btn, after){
       if (btn) setBtnLoading(btn, true, 'Loading... Uploading image');
       return tokenP
         .then(function(){ return findOrCreateUserFolder(state.user.username); })
-        .then(function(folderId){ return resumableUpload(file, folderId, function(){}); })
-        .then(function(fileId){ return makeFileAnyoneReader(fileId); })
-        .then(function(fileId){ return driveFileMetadata(fileId); })
-        .then(function(meta){
+        .then(function(folderId){
+          return getUploadProof('image').then(function(proof){
+            return resumableUpload(file, folderId, function(){}, {nullallProof: proof})
+              .then(function(fileId){ return {fileId:fileId, proof:proof}; });
+          });
+        })
+        .then(function(up){ return makeFileAnyoneReader(up.fileId).then(function(){ return up; }); })
+        .then(function(up){ return driveFileMetadata(up.fileId).then(function(meta){
+          return {meta: meta, proof: up.proof};
+        }); })
+        .then(function(bundle){
           return api('setProfileImage', {
-            fileId: meta.id, fileName: meta.name || file.name,
-            fileSize: Number(meta.size || file.size),
-            mimeType: PROFILE_IMAGE_TYPES[String(meta.mimeType || '').toLowerCase()]
-              ? meta.mimeType : mime
+            fileId: bundle.meta.id, fileName: bundle.meta.name || file.name,
+            fileSize: Number(bundle.meta.size || file.size),
+            mimeType: PROFILE_IMAGE_TYPES[String(bundle.meta.mimeType || '').toLowerCase()]
+              ? bundle.meta.mimeType : mime,
+            proof: bundle.proof
           });
         });
     }).then(function(res){
@@ -2488,11 +2524,12 @@ $('uploadForm').addEventListener('submit', function(e){
   busyKeys['uploadTool'] = true;
   setBtnLoading(submitBtn, true, 'Loading... Uploading 0%');
 
-  function finish(fileId, fileName, fileSize){
+  function finish(fileId, fileName, fileSize, proof){
     setProgress(100, 'Saving project details…'); submitBtn.innerHTML = spinnerHtml('Loading... Saving');
     return api('createTool', {title:title, category:category, description:description,
       readme:readme, topics:topics, language:language, license:license,
-      version:version, visibility:visibility, fileId:fileId, fileName:fileName, fileSize:fileSize});
+      version:version, visibility:visibility, fileId:fileId, fileName:fileName, fileSize:fileSize,
+      proof:proof});
   }
   function done(res){
     delete busyKeys['uploadTool'];
@@ -2522,27 +2559,42 @@ $('uploadForm').addEventListener('submit', function(e){
     setProgress(2, 'Finding your folder in your Drive…');
     return findOrCreateUserFolder(state.user.username);
   }).then(function(folderId){
-    setProgress(5, 'Uploading into your Drive… keep this tab open.');
-    return resumableUpload(file, folderId, function(p){
-      setProgress(Math.max(5, p), 'Uploading into your Drive… keep this tab open.');
-      submitBtn.innerHTML = spinnerHtml('Loading... Uploading ' + Math.max(5, p) + '%');
+    setProgress(4, 'Starting the upload check…');
+    /* Ownership proof: backend challenge -> file ke Drive properties mein */
+    return getUploadProof('tool').then(function(proof){
+      setProgress(5, 'Uploading into your Drive… keep this tab open.');
+      return resumableUpload(file, folderId, function(p){
+        setProgress(Math.max(5, p), 'Uploading into your Drive… keep this tab open.');
+        submitBtn.innerHTML = spinnerHtml('Loading... Uploading ' + Math.max(5, p) + '%');
+      }, {nullallProof: proof}).then(function(fileId){ return {fileId:fileId, proof:proof}; });
     });
-  }).then(function(fileId){
+  }).then(function(up){
     setProgress(98, 'Setting the download permission…');
-    return makeFileAnyoneReader(fileId);
-  }).then(function(fileId){
-    /* Only the file code goes to the backend — never a user-typed link. */
-    return finish(fileId, file.name, file.size);
+    return makeFileAnyoneReader(up.fileId).then(function(){ return up; });
+  }).then(function(up){
+    /* Only the file code + proof go to the backend — never a user-typed link. */
+    return finish(up.fileId, file.name, file.size, up.proof);
   }).then(done).catch(failed);
 });
 
 /* ---------------- paste & shortcut rules ----------------
-   Paste is allowed ONLY in OTP / recovery code fields.        */
+   Paste is blocked ONLY on the Sign-in page (username + password
+   fields). OTP / recovery fields, the README editor and every
+   other field accept paste normally, like GitHub. Dragging text
+   into the sign-in fields is blocked too, so the rule cannot be
+   bypassed by drop instead of paste.                            */
+function isSignInField(el){
+  return !!el && (el.id === 'liUsername' || el.id === 'liPassword');
+}
 document.addEventListener('paste', function(e){
-  var target = e.target;
-  if (target && target.classList && target.classList.contains('otp-only')) return;
+  if (!isSignInField(e.target)) return;
   e.preventDefault();
-  toast('Paste is allowed only in OTP / recovery code fields. Everything else is typed by hand.');
+  toast('Paste is disabled on the Sign-in page. Type your username and password by hand.');
+});
+document.addEventListener('drop', function(e){
+  if (!isSignInField(e.target)) return;
+  e.preventDefault();
+  toast('Paste is disabled on the Sign-in page. Type your username and password by hand.');
 });
 document.addEventListener('contextmenu', function(e){ e.preventDefault(); });
 document.addEventListener('keydown', function(e){
@@ -2605,7 +2657,233 @@ function currentTheme(){
 }
 
 /* ---------------- init ---------------- */
+/* ---------------- FX engine (animations.css ke saath) ----------------
+   Ripple + staggered entrance + count-up. Koi markup hard-code nahi:
+   ek MutationObserver har naya render khud scan kar leta hai, is liye
+   future views bhi automatic animate honge. Respect: reduced-motion. */
+var FX_SEEN = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+var FX_BOX_IDX = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+var FX_PENDING = false;
+
+function fxReducedMotion(){
+  try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+  catch (e) { return false; }
+}
+
+function fxRipple(){
+  document.addEventListener('click', function(ev){
+    var el = ev.target && ev.target.closest ? ev.target.closest('.btn, button') : null;
+    if (!el || el.disabled || el.classList.contains('no-fx')) return;
+    var rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    var d = Math.max(rect.width, rect.height) * 2;
+    var s = document.createElement('span');
+    s.className = 'fx-ripple';
+    s.style.width = s.style.height = d + 'px';
+    s.style.left = (ev.clientX - rect.left - d / 2) + 'px';
+    s.style.top = (ev.clientY - rect.top - d / 2) + 'px';
+    el.appendChild(s);
+    setTimeout(function(){ if (s.parentNode) s.parentNode.removeChild(s); }, 640);
+  }, true);
+}
+
+function fxStagger(){
+  if (!FX_SEEN) return;
+  var items = document.querySelectorAll('.tool-card,.person-card,.settings-nav-item');
+  for (var k = 0; k < items.length; k++) {
+    var el = items[k];
+    if (FX_SEEN.has(el)) continue;
+    FX_SEEN.add(el);
+    var box = el.parentElement || document.body;
+    var i = FX_BOX_IDX.get(box) || 0;
+    FX_BOX_IDX.set(box, i + 1);
+    el.style.setProperty('--i', String(Math.min(i, 10))); /* lambi list par bhi fast */
+    el.classList.add('fx-in');
+  }
+  fxCountUp();
+}
+
+function fxCountUp(){
+  if (fxReducedMotion()) return;
+  var els = document.querySelectorAll('.cnum:not(.counted)');
+  for (var k = 0; k < els.length; k++) {
+    var el = els[k];
+    el.classList.add('counted');
+    var target = Number(el.getAttribute('data-v')) || 0;
+    if (target < 2 || typeof requestAnimationFrame !== 'function') continue;
+    el.classList.add('go');
+    (function(el2, target2){
+      var t0 = 0, dur = 700;
+      requestAnimationFrame(function step(ts){
+        if (!t0) t0 = ts;
+        var p = Math.min(1, (ts - t0) / dur);
+        var eased = 1 - Math.pow(1 - p, 3);
+        el2.textContent = String(Math.round(target2 * eased));
+        if (p < 1) requestAnimationFrame(step);
+      });
+    })(el, target);
+  }
+}
+
+function initFx(){
+  fxRipple();
+  try {
+    var mo = new MutationObserver(function(){
+      if (FX_PENDING) return;
+      FX_PENDING = true;
+      setTimeout(function(){ FX_PENDING = false; fxStagger(); }, 90);
+    });
+    mo.observe(document.body, {childList: true, subtree: true});
+  } catch (e) { /* purana browser: bas pehla scan chalega */ }
+  /* Smooth scroll for [data-scroll] targets (hero CTA). */
+  document.addEventListener('click', function(ev){
+    var el = ev.target && ev.target.closest ? ev.target.closest('[data-scroll]') : null;
+    if (!el) return;
+    var target = document.querySelector(el.getAttribute('data-scroll') || '');
+    if (target && target.scrollIntoView) target.scrollIntoView({behavior: 'smooth', block: 'start'});
+  });
+  fxStagger();
+}
+
+/* ---------------- GitHub-style drag & drop upload ----------------
+   Every file input (tool file, new-version file, profile image)
+   becomes a dashed drop zone: drag a file onto it, or click to
+   browse — exactly like GitHub. The same size/type checks as the
+   normal picker run before the file is accepted, and dropping a
+   file anywhere else on the page never navigates away.         */
+function dropZoneLabel(input){
+  if (input.id === 'profileImageFile' || input.id === 'settingsImageFile')
+    return 'Drag & drop your profile image here, or click to choose it';
+  if (input.id === 'relFile')
+    return 'Drag & drop the new version file here, or click to choose it';
+  return 'Drag & drop your tool file here, or click to choose it';
+}
+function dropFileProblem(input, file){
+  if (!file) return 'No file was dropped.';
+  if (input.id === 'profileImageFile' || input.id === 'settingsImageFile') {
+    if (!profileImageMime(file))
+      return 'Profile image sirf asal image ho sakti hai: GIF, WebP, PNG, JPG, BMP, AVIF, SVG ya ICO.';
+    var limit = (state.user && state.user.isOwner) ? 10 * 1024 * 1024 : 5 * 1024 * 1024;
+    if (!file.size || file.size > limit)
+      return 'Profile image maximum ' + fmtSize(limit) + ' ho sakti hai.';
+    return '';
+  }
+  if (!file.size) return 'That file is empty. Choose a real file.';
+  if (file.size > MAX_FILE) return 'That file is ' + fmtSize(file.size) + ' — over the 1 GB limit. Choose a smaller file.';
+  return '';
+}
+function enhanceDropZone(input){
+  if (!input || input.getAttribute('data-dropzone') === '1') return;
+  input.setAttribute('data-dropzone', '1');
+  var zone = document.createElement('div');
+  zone.className = 'dropzone';
+  zone.setAttribute('role', 'button');
+  zone.setAttribute('tabindex', '0');
+  zone.setAttribute('aria-label', dropZoneLabel(input));
+  var text = document.createElement('div');
+  text.className = 'dropzone-text';
+  text.innerHTML = icon('upload') + '<span>' + esc(dropZoneLabel(input)) + '</span>' +
+    '<small>One file at a time</small>';
+  input.parentNode.insertBefore(zone, input);
+  zone.appendChild(text);
+  zone.appendChild(input);
+  input.classList.add('dropzone-input');
+  function showFile(){
+    var f = input.files && input.files[0];
+    zone.classList.toggle('has-file', !!f);
+    text.innerHTML = f
+      ? icon('check') + '<span>' + esc(f.name) + '</span><small>' + esc(fmtSize(f.size)) +
+        ' — ready. Drop another file or click to change it.</small>'
+      : icon('upload') + '<span>' + esc(dropZoneLabel(input)) + '</span>' +
+        '<small>One file at a time</small>';
+  }
+  input.addEventListener('change', showFile);
+  zone.addEventListener('click', function(e){
+    if (e.target !== input) input.click();
+  });
+  zone.addEventListener('keydown', function(e){
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); }
+  });
+  ['dragenter', 'dragover'].forEach(function(name){
+    zone.addEventListener(name, function(e){
+      e.preventDefault(); e.stopPropagation();
+      zone.classList.add('drag-over');
+    });
+  });
+  ['dragleave', 'dragend'].forEach(function(name){
+    zone.addEventListener(name, function(e){
+      e.preventDefault(); e.stopPropagation();
+      zone.classList.remove('drag-over');
+    });
+  });
+  zone.addEventListener('drop', function(e){
+    e.preventDefault(); e.stopPropagation();
+    zone.classList.remove('drag-over');
+    var files = e.dataTransfer && e.dataTransfer.files;
+    if (!files || !files.length) return;
+    if (files.length > 1) { toast('One file at a time — drop a single file.'); return; }
+    var problem = dropFileProblem(input, files[0]);
+    if (problem) { toast(problem); return; }
+    try {
+      var dt = new DataTransfer();
+      dt.items.add(files[0]);
+      input.files = dt.files;
+      if (!input.files || !input.files[0]) throw new Error('drop unsupported');
+    } catch (err) {
+      toast('Drag & drop is not supported in this browser. Click to choose the file instead.');
+      return;
+    }
+    showFile();
+    input.dispatchEvent(new Event('change', {bubbles: true}));
+  });
+  showFile();
+}
+function initDropZones(){
+  /* A file dropped outside a zone must not open/navigate the page. */
+  ['dragover', 'drop'].forEach(function(name){
+    document.addEventListener(name, function(e){
+      if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') !== -1)
+        e.preventDefault();
+    });
+  });
+  function scan(){
+    Array.prototype.forEach.call(
+      document.querySelectorAll('input[type="file"]'), enhanceDropZone);
+  }
+  scan();
+  /* Profile/settings/release file inputs render later — catch them. */
+  try {
+    var mo = new MutationObserver(function(){ scan(); });
+    mo.observe(document.body, {childList: true, subtree: true});
+  } catch (e) {}
+}
+
+/* ---------------- README editor: Write / Preview (GitHub style) -- */
+function initReadmeEditor(){
+  var ta = $('upReadme'), preview = $('upReadmePreview');
+  var writeTab = $('readmeWriteTab'), previewTab = $('readmePreviewTab');
+  if (!ta || !preview || !writeTab || !previewTab) return;
+  function show(previewMode){
+    writeTab.classList.toggle('active', !previewMode);
+    previewTab.classList.toggle('active', previewMode);
+    writeTab.setAttribute('aria-selected', previewMode ? 'false' : 'true');
+    previewTab.setAttribute('aria-selected', previewMode ? 'true' : 'false');
+    ta.classList.toggle('hidden', previewMode);
+    preview.classList.toggle('hidden', !previewMode);
+    if (previewMode) {
+      preview.innerHTML = ta.value.trim()
+        ? renderReadme(ta.value)
+        : '<p style="color:var(--muted)">Nothing to preview yet — write your README first.</p>';
+    }
+  }
+  writeTab.addEventListener('click', function(){ show(false); ta.focus(); });
+  previewTab.addEventListener('click', function(){ show(true); });
+}
+
 function init(){
+  initFx();
+  initDropZones();
+  initReadmeEditor();
   applyTheme(currentTheme());
   $('themeToggle').addEventListener('click', function(){
     applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
