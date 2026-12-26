@@ -12,9 +12,15 @@ var GOOGLE_CLIENT_ID = '773946263709-ai6me04ucgnt443982cu838tk6vmn2t2.apps.googl
      createTool, like, review, follow,
      report, download, share, recoverRequest, recoverReset,
      setProfileImage, removeProfileImage, startUpload,
-     adminList, adminApprove, adminRemove, adminSetVip
-   Session token lives in sessionStorage only — never in
-   localStorage and never in cookies.
+     adminList, adminApprove, adminRemove, adminSetVip,
+     editTool, deleteOwnTool, platformStats, adminBroadcast,
+     adminSuspend, adminUnsuspend, adminLogs, adminStats
+   Stay signed in (GitHub jaisa): session token localStorage mein
+   save hota hai (Remember me band ho to sirf sessionStorage mein),
+   refresh / browser dobara kholne par backend se verify karke user
+   restore hota hai. Password kabhi save nahi hota, sirf token.
+   Ek account sirf ek device: nayi device sign-in par backend
+   purani device ka session khatam kar deta hai.
    ============================================================ */
 (function(){
 'use strict';
@@ -65,20 +71,73 @@ var USERNAME_RE = /^[A-Za-z0-9._-]{3,30}$/;
    only exception; nobody can register it (reserved check below). */
 function validUsernameFormat(un){ return un === OWNER_USERNAME || USERNAME_RE.test(un); }
 
+function readSavedToken(){
+  try {
+    var t = localStorage.getItem('nullall_token') || '';
+    if (t) return t;
+    /* Remember-off wala token sessionStorage mein hi rehta hai.
+       Usay localStorage mein migrate karna remember-off ko chupke
+       se permanent bana deta tha — wo bug hata diya. Session
+       token sirf is tab/session ke liye hai. */
+    return sessionStorage.getItem('nullall_token') || '';
+  } catch(e){ return ''; }
+}
+function savedTokenIsRemembered(){
+  try { return !!localStorage.getItem('nullall_token'); } catch(e){ return true; }
+}
+/* Mazboot random (OAuth nonce / viewKey): Math.random nahi. */
+function randomHex(bytes){
+  var out = '';
+  try {
+    var buf = new Uint8Array(bytes || 16);
+    crypto.getRandomValues(buf);
+    for (var i = 0; i < buf.length; i++)
+      out += ('0' + buf[i].toString(16)).slice(-2);
+    return out;
+  } catch(e) {
+    /* getRandomValues na mile to bhi guessable sequence na bane */
+    for (var j = 0; j < (bytes || 16) * 2; j++)
+      out += '0123456789abcdef'.charAt(Math.floor(Math.random() * 16));
+    return out + Date.now().toString(16);
+  }
+}
+/* Selector injection se bachao: dynamic value hamesha escape. */
+function escSel(value){
+  value = String(value == null ? '' : value);
+  if (window.CSS && CSS.escape) return CSS.escape(value);
+  return value.replace(/["\\\]]/g, '\\$&');
+}
+function saveToken(token, remember){
+  try {
+    if (!token) {
+      localStorage.removeItem('nullall_token');
+      sessionStorage.removeItem('nullall_token');
+    } else if (remember === false) {
+      localStorage.removeItem('nullall_token');
+      sessionStorage.setItem('nullall_token', token);
+    } else {
+      sessionStorage.removeItem('nullall_token');
+      localStorage.setItem('nullall_token', token);
+    }
+  } catch(e){}
+}
 var state = {
-  user: null, token: sessionStorage.getItem('nullall_token') || '',
+  user: null, token: readSavedToken(), remember: savedTokenIsRemembered(),
   tools: [], query: '',
   detail: null, reviews: [], profile: null,
   liked: Object.create(null), followed: Object.create(null),
   starred: Object.create(null), watching: Object.create(null), rating: 0,
   releases: [], issues: [], contributors: [], activity: [],
-  pinnedTools: [], profileActivity: [], noticeUnread: 0,
-  reportToolId: null, recoverUsername: '',
+  pinnedTools: [], pinnedIds: [], manualPins: false, profileTools: [],
+  starredTools: [], activityDays: {},
+  profileActivity: [], noticeUnread: 0,
+  reportToolId: null, recoverUsername: '', searchTab: 'tools', homepage: null,
+  sort: 'top', related: [], platformStats: null,
   verifyUsername: '', people: [],
   driveToken: '', driveTokenExpiresAt: 0, drivePromise: null, driveConnecting: false,
   driveEverConnected: false, driveLastError: '', folderPromise: null, totalTools: null,
   myTools: null, myToolsFor: '',
-  viewKey: (function(){ try{ var k=sessionStorage.getItem('nullall_viewkey'); if(!k){ k=Math.random().toString(36).slice(2)+Date.now().toString(36); sessionStorage.setItem('nullall_viewkey',k);} return k; }catch(e){ return 'guest'; } })()
+  viewKey: (function(){ try{ var k=sessionStorage.getItem('nullall_viewkey'); if(!k){ k=randomHex(16); sessionStorage.setItem('nullall_viewkey',k);} return k; }catch(e){ return 'guest'; } })()
 };
 
 /* ---------------- helpers ---------------- */
@@ -152,7 +211,12 @@ var ICON_PATHS = {
   signout:'<path d="M6.5 3H3.4v10h3.1M10 5l3 3-3 3M13 8H6"/>',
   image:'<rect x="2.2" y="3" width="11.6" height="10" rx="1.6"/><circle cx="5.6" cy="6.4" r="1.3"/><path d="M3 12.4l3.6-3.6 2.4 2.4 2-2 2 2"/>',
   upload:'<path d="M8 10.5V2.8M4.8 5.8L8 2.6l3.2 3.2M2.6 13.4h10.8"/>',
-  key:'<circle cx="5.4" cy="10.6" r="3.2"/><path d="M7.8 8.2L13.4 2.6M11 5l2.2 2.2M8.8 7.2l1.8 1.8"/>'
+  key:'<circle cx="5.4" cy="10.6" r="3.2"/><path d="M7.8 8.2L13.4 2.6M11 5l2.2 2.2M8.8 7.2l1.8 1.8"/>',
+  pin:'<path d="M9.6 1.8l4.6 4.6-2 .6-2.4 2.4.2 3.4-1.6 1.6-1.9-3.9-3.9 3.9-1.2-1.2 3.9-3.9-3.9-1.9 1.6-1.6 3.4.2 2.4-2.4z"/>',
+  grip:'<circle cx="5.5" cy="3.5" r=".9" fill="currentColor"/><circle cx="10.5" cy="3.5" r=".9" fill="currentColor"/><circle cx="5.5" cy="8" r=".9" fill="currentColor"/><circle cx="10.5" cy="8" r=".9" fill="currentColor"/><circle cx="5.5" cy="12.5" r=".9" fill="currentColor"/><circle cx="10.5" cy="12.5" r=".9" fill="currentColor"/>',
+  pencil:'<path d="M11.3 2.3l2.4 2.4-8.2 8.2-3 .8.8-3z"/><path d="M9.9 3.7l2.4 2.4"/>',
+  globe:'<circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c1.7 1.7 2.6 3.8 2.6 6.2S9.7 12.5 8 14.2C6.3 12.5 5.4 10.4 5.4 8S6.3 3.5 8 1.8z"/>',
+  book:'<path d="M8 3.4C6.6 2.4 4.6 2 2.6 2.2v10.6c2-.2 4 .2 5.4 1.2 1.4-1 3.4-1.4 5.4-1.2V2.2c-2-.2-4 .2-5.4 1.2z"/><path d="M8 3.4V14"/>'
 };
 function icon(name, filled){
   return '<svg class="octicon' + (filled ? ' filled' : '') + '" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">' +
@@ -173,7 +237,10 @@ function joinLogo(profileName, cls){
     '<span class="initials">' + letters + '</span>' +
     '<span class="pname">' + esc(name) + '</span></span>';
 }
-function safeProfileImageUrl(url){
+/* Thumbnail size jagah ke hisaab se: list mein chhoti (fast),
+   profile page par bari. URL fileId par stable hai — browser cache
+   dobara download nahi karta; nayi image = naya fileId = naya URL. */
+function safeProfileImageUrl(url, size){
   try {
     var u = new URL(String(url || ''));
     if (u.protocol !== 'https:' || u.hostname !== 'drive.google.com') return '';
@@ -182,17 +249,37 @@ function safeProfileImageUrl(url){
     if (u.pathname === '/uc' && u.searchParams.get('export') === 'view')
       return 'https://drive.google.com/uc?export=view&id=' + encodeURIComponent(id);
     if (u.pathname !== '/thumbnail') return '';
-    return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w512';
+    var sz = [64, 96, 128, 256, 512].indexOf(size) !== -1 ? size : 128;
+    return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w' + sz;
   } catch(e){ return ''; }
 }
-/* Uploaded image (har member, GIF animated bhi) warna joining logo. */
+/* Uploaded image (har member, GIF animated bhi) warna joining logo.
+   Performance: fixed width/height (layout jump nahi), lazy load,
+   async decode, peeche initials placeholder — image load fail ho
+   to initials hi dikhte rehte hain, page hang nahi hota. */
+var AVATAR_SIZES = {sm:{px:20, thumb:64}, md:{px:40, thumb:96}, lg:{px:296, thumb:512}};
 function profileAvatar(person, cls){
-  var url = person ? safeProfileImageUrl(person.profileImageUrl) : '';
+  cls = cls || 'md';
+  var spec = AVATAR_SIZES[cls] || {px:64, thumb:128};
+  var url = person ? safeProfileImageUrl(person.profileImageUrl, spec.thumb) : '';
   if (url && person) {
-    return '<img class="profile-image ' + (cls || 'md') + '" src="' + esc(url) +
-      '" alt="' + esc(person.profileName || 'Profile') + ' profile image" loading="lazy" referrerpolicy="no-referrer">';
+    return '<span class="avatar-wrap ' + cls + '">' +
+      joinLogo(person.profileName, cls) +
+      '<img class="profile-image ' + cls + '" src="' + esc(url) +
+      '" alt="' + esc(person.profileName || 'Profile') + ' profile image"' +
+      ' width="' + spec.px + '" height="' + spec.px + '"' +
+      (cls === 'lg' ? ' fetchpriority="high"' : ' loading="lazy"') +
+      ' decoding="async" referrerpolicy="no-referrer"></span>';
   }
   return joinLogo(person ? person.profileName : 'NullAll', cls);
+}
+function initAvatarFallback(){
+  /* Image fail ho to chhupa do — peeche initials placeholder hai. */
+  document.addEventListener('error', function(e){
+    var t = e.target;
+    if (t && t.tagName === 'IMG' && t.classList.contains('profile-image'))
+      t.classList.add('img-failed');
+  }, true);
 }
 function ownerBadge(userOrTool){
   return (userOrTool && userOrTool.isOwner)
@@ -222,27 +309,79 @@ function topicChips(topics){
     return '<span class="topic-chip">' + esc(t) + '</span>';
   }).join('') + '</div>';
 }
-/* Safe README rendering: text is escaped first, then a few
-   markdown-lite marks (# heading, - list, **bold**, `code`). */
+/* Safe README rendering (GitHub markdown jaisa, lekin safe):
+   text pehle escape hota hai, phir markdown marks lagte hain —
+   headings, lists, quote, hr, code block, table, bold/italic,
+   inline code aur sirf https links. Script/HTML kabhi nahi chalta.
+   Sheet formula guard ka leading apostrophe display par hat jata hai. */
 function renderReadme(text){
-  var lines = esc(text || '').split(/\r?\n/), out = [], inList = false;
+  var raw = String(text || '');
+  if (/^'[=+\-@]/.test(raw)) raw = raw.slice(1);
+  var lines = esc(raw).split(/\r?\n/), out = [], i = 0;
   function inline(x){
-    return x.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-            .replace(/`([^`]+)`/g, '<code>$1</code>');
+    return x
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
+      .replace(/\[([^\]]+)\]\((https:\/\/[^\s)&]+(?:&amp;[^\s)]*)?)\)/g,
+        '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   }
-  lines.forEach(function(line){
-    var h = line.match(/^(#{1,3})\s+(.*)$/);
-    var li = line.match(/^[-*]\s+(.*)$/);
-    if (li) {
-      if (!inList) { out.push('<ul>'); inList = true; }
-      out.push('<li>' + inline(li[1]) + '</li>');
-      return;
+  function cells(row){
+    return row.replace(/^\||\|$/g, '').split('|').map(function(c){ return c.trim(); });
+  }
+  while (i < lines.length) {
+    var line = lines[i];
+    if (/^```/.test(line.trim())) {
+      var buf = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i].trim())) buf.push(lines[i++]);
+      i++;
+      out.push('<pre class="md-code"><code>' + buf.join('\n') + '</code></pre>');
+      continue;
     }
-    if (inList) { out.push('</ul>'); inList = false; }
-    if (h) out.push('<h' + (h[1].length + 1) + '>' + inline(h[2]) + '</h' + (h[1].length + 1) + '>');
-    else if (line.trim()) out.push('<p>' + inline(line) + '</p>');
-  });
-  if (inList) out.push('</ul>');
+    var h = line.match(/^(#{1,6})\s+(.*)$/);
+    if (h) {
+      var lvl = Math.min(h[1].length + 1, 6);
+      out.push('<h' + lvl + '>' + inline(h[2]) + '</h' + lvl + '>'); i++; continue;
+    }
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
+    if (/^\s*&gt;\s?/.test(line)) {
+      var q = [];
+      while (i < lines.length && /^\s*&gt;\s?/.test(lines[i]))
+        q.push(inline(lines[i++].replace(/^\s*&gt;\s?/, '')));
+      out.push('<blockquote>' + q.join('<br>') + '</blockquote>'); continue;
+    }
+    if (/^\s*[-*]\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)) {
+      var ordered = /^\s*\d+[.)]\s+/.test(line), items = [];
+      while (i < lines.length &&
+             (ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*]\s+/).test(lines[i])) {
+        var item = lines[i++].replace(/^\s*(?:[-*]|\d+[.)])\s+/, '');
+        item = item.replace(/^\[( |x|X)\]\s+/, function(m, c){
+          return '<input type="checkbox" disabled' +
+            (c.toLowerCase() === 'x' ? ' checked' : '') + '> ';
+        });
+        items.push('<li>' + inline(item) + '</li>');
+      }
+      out.push((ordered ? '<ol>' : '<ul>') + items.join('') +
+               (ordered ? '</ol>' : '</ul>'));
+      continue;
+    }
+    if (line.indexOf('|') !== -1 && i + 1 < lines.length &&
+        /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1]) &&
+        lines[i + 1].indexOf('-') !== -1) {
+      var head = cells(line); i += 2; var rows = [];
+      while (i < lines.length && lines[i].indexOf('|') !== -1 && lines[i].trim()) {
+        rows.push(cells(lines[i++])); 
+      }
+      out.push('<div class="md-table-wrap"><table class="md-table"><thead><tr>' +
+        head.map(function(c){ return '<th>' + inline(c) + '</th>'; }).join('') +
+        '</tr></thead><tbody>' + rows.map(function(r){
+          return '<tr>' + r.map(function(c){ return '<td>' + inline(c) + '</td>'; }).join('') + '</tr>';
+        }).join('') + '</tbody></table></div>');
+      continue;
+    }
+    if (line.trim()) out.push('<p>' + inline(line) + '</p>');
+    i++;
+  }
   return out.join('');
 }
 
@@ -334,8 +473,12 @@ function errorBox(title, err, retryAttr){
 /* ---------------- backend API ---------------- */
 var API_TIMEOUT_MS = 45000;
 function api(action, payload){
-  var body = {action:action, token:state.token || ''};
-  Object.keys(payload || {}).forEach(function(k){ body[k] = payload[k]; });
+  var body = {};
+  Object.keys(payload || {}).forEach(function(k){
+    if (k !== 'action' && k !== 'token') body[k] = payload[k];
+  });
+  body.action = action;
+  body.token = state.token || '';
   if (!BACKEND_CONNECTED) {
     /* No backend = no data. Never invent tools, users or counts. */
     if (action === 'listTools') return Promise.resolve({ok:true, tools:[]});
@@ -360,7 +503,18 @@ function api(action, payload){
       var res = null;
       try { res = JSON.parse(text); } catch(e){}
       if (!res) throw new Error('Backend se sahi jawab nahi aaya. Try again dabao.');
-      if (!res.ok) throw new Error(res.error || 'The server returned an error.');
+      if (!res.ok) {
+        var apiErr = new Error(res.error || 'The server returned an error.');
+        /* Ek account ek device: purani device par koi bhi action ho
+           to saaf sign-in page par le jao, hang na ho. */
+        if (/doosri device/i.test(apiErr.message) && action !== 'login') {
+          setTimeout(function(){
+            setSession('', null);
+            openAuth('login', apiErr.message);
+          }, 0);
+        }
+        throw apiErr;
+      }
       return res;
     });
   }).catch(function(err){
@@ -372,23 +526,42 @@ function api(action, payload){
   }).then(function(v){ clearTimeout(timer); apiFinished(); return v; },
           function(err){ clearTimeout(timer); apiFinished(); throw err; });
 }
-function setSession(token, user){
+function setSession(token, user, remember){
   state.token = token || ''; state.user = user || null;
-  if (token) sessionStorage.setItem('nullall_token', token);
-  else sessionStorage.removeItem('nullall_token');
+  if (remember !== undefined) state.remember = remember !== false;
+  saveToken(state.token, state.remember);
   renderHeader();
+}
+function isAuthError(err){
+  return /session khatam|doosri device|pehle login|dobara (login|sign-in)/i
+    .test((err && err.message) || '');
 }
 
 /* ---------------- header / navigation ---------------- */
 function syncVipUploadOption(){
-  var opt = $('upVisibilityVip'), sel = $('upVisibility'), hint = $('visibilityHint');
-  if (!opt || !sel) return;
+  var vip = $('upVisibilityVip'), hint = $('visibilityHint');
   var canPrivate = !!(state.user && (state.user.isVip || state.user.isOwner));
-  opt.disabled = !canPrivate;
-  if (!canPrivate && sel.value === 'followers') sel.value = 'public';
+  if (vip) {
+    vip.disabled = !canPrivate;
+    if (!canPrivate && vip.checked) {
+      var pub = document.querySelector('input[name="upVisibility"][value="public"]');
+      if (pub) pub.checked = true;
+    }
+    var card = $('upVisibilityVipCard');
+    if (card) card.classList.toggle('vis-disabled', !canPrivate);
+  }
   if (hint) hint.textContent = canPrivate
-    ? 'You can make this tool followers-only: guests and non-followers will not see it at all.'
-    : 'Followers-only private tools are a VIP feature. Guests and non-followers will not see the tool at all.';
+    ? 'You can make this tool followers-only: your followers can see it, guests and non-followers will not see it at all.'
+    : 'Followers-only tools are a VIP feature. Your followers can see the tool; guests and non-followers will not see it at all.';
+  var chip = $('upOwnerChip');
+  if (chip) chip.textContent = state.user ? state.user.profileName : 'you';
+  syncToolNamePath();
+}
+function syncToolNamePath(){
+  var path = $('upTitlePath'), title = $('upTitle');
+  if (!path || !title) return;
+  var owner = state.user ? state.user.profileName : 'you';
+  path.textContent = owner + ' / ' + (title.value.trim() || 'your-tool');
 }
 function bellSvg(){ return icon('bell'); }
 function closeUserMenu(){
@@ -533,10 +706,14 @@ function doLogout(){
     showView('home'); loadTools();
   });
 }
+var VIEW_ACCENTS = {home:'red', detail:'blue', profile:'yellow',
+  upload:'blue', how:'yellow', admin:'red', auth:'red', settings:'blue'};
 function showView(name){
   ['home','detail','profile','upload','how','admin','auth','settings'].forEach(function(v){
     $('view-' + v).classList.toggle('hidden', v !== name);
   });
+  document.documentElement.setAttribute('data-accent', VIEW_ACCENTS[name] || 'red');
+  document.body.setAttribute('data-view', name);
   document.body.classList.toggle('auth-mode', name === 'auth');
   if (name !== 'auth') clearAuthHash();
   window.scrollTo(0, 0);
@@ -549,7 +726,8 @@ function requireLogin(actionLabel){
 }
 
 /* ---------------- tool list ---------------- */
-function toolCard(t){
+function toolCard(t, opts){
+  opts = (opts && typeof opts === 'object') ? opts : null;
   return '<article class="tool-card' + (t.isVip && !t.isOwner ? ' vip-card' : '') + '">' +
     '<div class="repo-row-main">' +
     '<div class="repo-title">' + profileAvatar(t, 'sm') +
@@ -558,7 +736,7 @@ function toolCard(t){
       esc(t.profileName) + '</button>' + memberBadge(t) +
       '<span class="repo-slash" aria-hidden="true">/</span>' +
       '<h3><button type="button" data-open-tool="' + esc(t.id) + '">' + esc(t.title) + '</button></h3>' +
-      '<span class="badge badge-visibility">' + (t.visibility === 'followers' ? 'Private' : 'Public') + '</span>' +
+      '<span class="badge badge-visibility">' + (t.visibility === 'followers' ? 'Followers only' : 'Public') + '</span>' +
       '<span class="badges">' + toolBadges(t) + '</span>' +
     '</div>' +
     '<p class="desc">' + esc(t.description) + '</p>' +
@@ -581,6 +759,8 @@ function toolCard(t){
       '<button class="btn btn-outline btn-sm" type="button" data-share="' + esc(t.id) + '">' + icon('share') + 'Share</button>' +
       '<button class="btn btn-outline btn-sm" type="button" data-like="' + esc(t.id) + '">' +
         icon('heart', state.liked[t.id]) + (state.liked[t.id] ? 'Liked' : 'Like') + '</button>' +
+      (opts ? '<button class="btn btn-outline btn-sm" type="button" data-pin-tool="' + esc(t.id) + '">' +
+        icon('pin') + (opts.pin ? 'Unpin' : 'Pin') + '</button>' : '') +
     '</div></article>';
 }
 function toolRankScore(t){ return (Number(t.stars) || 0) * 10 + (Number(t.views) || 0); }
@@ -593,36 +773,123 @@ function sortByRank(list){
     return String(b.createdAt).localeCompare(String(a.createdAt));
   });
 }
+function userCard(u){
+  return '<button type="button" class="person-card user-card' +
+    (u.isVip && !u.isOwner ? ' vip-card' : '') + '" data-open-profile="' + esc(u.username) +
+    '" data-profile-name="' + esc(u.profileName) + '" data-is-owner="' + (u.isOwner ? '1' : '') + '">' +
+    profileAvatar(u, 'md') + '<span class="user-card-main"><b>' + esc(u.profileName) +
+    memberBadge(u) + '</b><span class="user-card-uname">@' + esc(u.username) + '</span>' +
+    (u.bio ? '<span class="user-card-bio">' + esc(u.bio) + '</span>' : '') +
+    '<span class="user-card-meta">' + icon('repo') + ' ' + num(u.toolsCount) + ' tools · ' +
+    icon('people') + ' ' + num(u.followers) + ' followers</span></span></button>';
+}
+function renderHomeExtra(){
+  var box = $('homeExtra'), chips = $('heroChips');
+  var hp = state.homepage;
+  if (chips) {
+    var chipData = hp ? (hp.categories || []).concat(hp.topics || []) : [];
+    chips.innerHTML = chipData.slice(0, 10).map(function(c){
+      return '<button type="button" class="hero-chip" data-search-chip="' + esc(c.name) + '">' +
+        esc(c.name) + ' <span>' + num(c.count) + '</span></button>';
+    }).join('');
+    Array.prototype.forEach.call(chips.querySelectorAll('[data-search-chip]'), function(b){
+      b.addEventListener('click', function(){
+        var q = b.getAttribute('data-search-chip');
+        $('searchInput').value = q;
+        var hero = $('heroSearchInput'); if (hero) hero.value = q;
+        state.query = q; state.searchTab = 'tools';
+        loadTools();
+        var sec = $('toolsSection');
+        if (sec) sec.scrollIntoView({behavior:'smooth', block:'start'});
+      });
+    });
+  }
+  if (!box) return;
+  if (state.query || !hp) { box.innerHTML = ''; return; }
+  var html = '';
+  if (hp.newest && hp.newest.length) {
+    html += '<h2 class="gh-h2 home-sec">New tools</h2><div class="tool-grid">' +
+      hp.newest.map(function(t){ return toolCard(t); }).join('') + '</div>';
+  }
+  if (hp.topUsers && hp.topUsers.length) {
+    html += '<h2 class="gh-h2 home-sec">Top users</h2><div class="people-row user-grid">' +
+      hp.topUsers.map(userCard).join('') + '</div>';
+  }
+  box.innerHTML = html;
+}
+function renderSortChips(){
+  var box = $('sortChips'); if (!box) return;
+  if (state.query) { box.innerHTML = ''; return; }
+  var opts = [['top','Top 10'],['trending','Trending'],['new','Newest'],['downloads','Most downloads']];
+  box.innerHTML = '<div class="sort-chips" role="tablist" aria-label="Sort tools">' +
+    opts.map(function(o){
+      return '<button type="button" role="tab" class="sort-chip' +
+        (state.sort === o[0] ? ' active' : '') + '" data-sort="' + o[0] + '">' + o[1] + '</button>';
+    }).join('') + '</div>';
+  Array.prototype.forEach.call(box.querySelectorAll('[data-sort]'), function(b){
+    b.addEventListener('click', function(){
+      if (state.sort === b.getAttribute('data-sort')) return;
+      state.sort = b.getAttribute('data-sort');
+      loadTools();
+    });
+  });
+}
 function renderTools(){
   var box = $('toolList');
+  renderSortChips();
   $('statTools').textContent = state.totalTools != null ? num(state.totalTools) : state.tools.length;
-  /* People found by profile name (from the backend profile search) */
-  var peopleBox = $('peopleResults');
-  if (state.query && state.people.length) {
-    peopleBox.innerHTML =
-      '<h3 class="gh-h3">Profiles matching &ldquo;' + esc(state.query) + '&rdquo;</h3>' +
-      '<div class="people-row">' + state.people.map(function(t){
-        return '<button type="button" class="person-card' + (t.isVip && !t.isOwner ? ' vip-card' : '') + '" data-open-profile="' + esc(t.username) +
-          '" data-profile-name="' + esc(t.profileName) + '" data-is-owner="' + (t.isOwner ? '1' : '') + '">' +
-          profileAvatar(t) + '<span><b>' + esc(t.profileName) + memberBadge(t) + '</b>' +
-          '<span>@' + esc(t.username) + ' · ' + num(t.toolsCount) + ' tools</span></span></button>';
-      }).join('') + '</div>';
-  } else peopleBox.innerHTML = '';
-
-  if (!state.tools.length) {
-    if (state.query) {
-      box.innerHTML = '<div class="empty"><h3>No tools found</h3>' +
-        '<p>Nothing matches that search yet. Try a different tool or profile name.</p></div>';
-    } else {
-      box.innerHTML = '<div class="empty"><h3>No tools yet</h3>' +
-        '<p>No tool has been uploaded to NullAll yet. When members upload tools and the Owner approves them, they will appear here.</p>' +
-        '<button class="btn btn-red" type="button" data-nav="upload">Upload the First Tool</button></div>';
+  var peopleBox = $('peopleResults'), tabsBox = $('searchTabs');
+  renderHomeExtra();
+  if (state.query) {
+    /* GitHub search jaisay tabs: Tools | Users, counts ke saath. */
+    if (state.searchTab === 'users' && !state.people.length && state.tools.length)
+      state.searchTab = 'tools';
+    if (state.searchTab === 'tools' && !state.tools.length && state.people.length)
+      state.searchTab = 'users';
+    tabsBox.innerHTML = '<div class="search-tabs" role="tablist" aria-label="Search results">' +
+      '<button type="button" role="tab" class="search-tab' +
+      (state.searchTab === 'tools' ? ' active' : '') + '" data-search-tab="tools">' +
+      icon('repo') + 'Tools <span class="count-pill">' + state.tools.length + '</span></button>' +
+      '<button type="button" role="tab" class="search-tab' +
+      (state.searchTab === 'users' ? ' active' : '') + '" data-search-tab="users">' +
+      icon('people') + 'Users <span class="count-pill">' + state.people.length + '</span></button></div>';
+    Array.prototype.forEach.call(tabsBox.querySelectorAll('[data-search-tab]'), function(b){
+      b.addEventListener('click', function(){
+        state.searchTab = b.getAttribute('data-search-tab');
+        renderTools();
+      });
+    });
+    if (state.searchTab === 'users') {
+      peopleBox.innerHTML = state.people.length
+        ? '<div class="people-row user-grid">' + state.people.map(userCard).join('') + '</div>'
+        : '<div class="empty"><h3>No users found</h3><p>“' + esc(state.query) +
+          '” naam ka koi profile nahi mila. Profile name se search karo.</p></div>';
+      box.innerHTML = '';
+      return;
     }
+    peopleBox.innerHTML = '';
+    if (!state.tools.length) {
+      box.innerHTML = '<div class="empty"><h3>No tools found</h3>' +
+        '<p>“' + esc(state.query) + '” se koi tool match nahi hua. ' +
+        (state.people.length ? 'Users tab mein ' + state.people.length + ' profile mile hain.' :
+          'Doosra tool naam, topic ya profile name try karo.') + '</p></div>';
+      return;
+    }
+    box.innerHTML = '<div class="tool-grid">' +
+      sortByRank(state.tools).map(function(t){ return toolCard(t); }).join('') + '</div>';
     return;
   }
-  var shown = sortByRank(state.tools);
-  if (!state.query) shown = shown.slice(0, 10); /* Top 10 on homepage */
-  box.innerHTML = '<div class="tool-grid">' + shown.map(toolCard).join('') + '</div>';
+  tabsBox.innerHTML = '';
+  peopleBox.innerHTML = '';
+  if (!state.tools.length) {
+    box.innerHTML = '<div class="empty"><h3>No tools yet</h3>' +
+      '<p>No tool has been uploaded to NullAll yet. When members upload tools and the Owner approves them, they will appear here.</p>' +
+      '<button class="btn btn-red" type="button" data-nav="upload">Upload the First Tool</button></div>';
+    return;
+  }
+  box.innerHTML = '<div class="tool-grid">' +
+    (state.sort === 'top' ? sortByRank(state.tools) : state.tools)
+      .slice(0, 10).map(function(t){ return toolCard(t); }).join('') + '</div>';
 }
 var loadToolsSeq = 0;
 function skeletonRows(n){
@@ -643,20 +910,41 @@ function loadTools(){
   setSearchLoading(true);
   $('toolList').setAttribute('aria-busy','true');
   $('toolList').innerHTML = skeletonRows(3);
-  $('toolsHeading').textContent = state.query ? 'Search Results' : 'Top 10 Tools';
-  var toolsP = api('listTools', {query:state.query});
-  var peopleP = state.query
-    ? api('searchProfiles', {query:state.query}).catch(function(){ return {profiles:[]}; })
-    : Promise.resolve({profiles:[]});
-  return Promise.all([toolsP, peopleP])
-    .then(function(results){
+  $('toolsHeading').textContent = state.query ? 'Search Results'
+    : state.sort === 'trending' ? 'Trending Tools'
+    : state.sort === 'new' ? 'Newest Tools'
+    : state.sort === 'downloads' ? 'Most Downloaded' : 'Top 10 Tools';
+  var toolsLabel = $('toolsLabel');
+  if (toolsLabel) toolsLabel.textContent = state.query
+    ? 'Search — “' + state.query + '”'
+    : '01 — ' + (state.sort === 'trending' ? 'Trending now'
+      : state.sort === 'new' ? 'Fresh uploads first'
+      : state.sort === 'downloads' ? 'Ranked by downloads'
+      : 'Top ranked by stars & views');
+  document.body.classList.toggle('search-mode', !!state.query);
+  /* Ek hi call: search mein Tools+Users, homepage par Top 10 +
+     naye tools + top users + categories (fast, hang nahi). */
+  var dataP = state.query
+    ? api('search', {query:state.query})
+    : api('listTools', {query:'', sort:state.sort, perPage:10});
+  if (!state.query) {
+    api('platformStats', {}).then(function(res){
+      state.platformStats = res.stats || null;
+      var m = $('statMembers'), d = $('statDownloads');
+      if (m && res.stats) m.textContent = num(res.stats.members);
+      if (d && res.stats) d.textContent = num(res.stats.downloads);
+    }).catch(function(){});
+  }
+  return dataP
+    .then(function(res){
       if (seq !== loadToolsSeq) return; /* stale search reply */
       setSearchLoading(false);
       $('toolList').removeAttribute('aria-busy');
-      state.tools = results[0].tools || [];
-      state.totalTools = (typeof results[0].totalTools === 'number')
-        ? results[0].totalTools : state.totalTools;
-      state.people = results[1].profiles || [];
+      state.tools = res.tools || [];
+      state.totalTools = (typeof res.totalTools === 'number')
+        ? res.totalTools : state.totalTools;
+      state.people = res.users || res.profiles || [];
+      if (!state.query) state.homepage = res.homepage || null;
       state.tools.forEach(function(t){
         if (t.likedByMe) state.liked[t.id] = true;
         if (t.starredByMe) state.starred[t.id] = true;
@@ -672,6 +960,7 @@ function loadTools(){
       state.tools = []; state.people = [];
       $('statTools').textContent = '0';
       $('peopleResults').innerHTML = '';
+      var st = $('searchTabs'); if (st) st.innerHTML = '';
       $('toolList').innerHTML = errorBox('Could not load tools', err, 'data-retry="tools"');
     });
 }
@@ -685,6 +974,7 @@ function openTool(toolId, keepScroll){
     state.detail = res.tool; state.reviews = res.reviews || []; state.rating = 0;
     state.releases = res.releases || []; state.issues = res.issues || [];
     state.contributors = res.contributors || []; state.activity = res.activity || [];
+    state.related = res.related || [];
     if (res.tool.likedByMe) state.liked[res.tool.id] = true;
     if (res.tool.starredByMe) state.starred[res.tool.id] = true;
     if (res.tool.watchingByMe) state.watching[res.tool.id] = true;
@@ -769,7 +1059,7 @@ function renderDetail(){
       esc(t.profileName) + '</button>' + memberBadge(t) +
       '<span class="repo-slash" aria-hidden="true">/</span>' +
       '<h1>' + esc(t.title) + '</h1>' +
-      '<span class="badge badge-visibility">' + (t.visibility === 'followers' ? 'Private' : 'Public') + '</span>' +
+      '<span class="badge badge-visibility">' + (t.visibility === 'followers' ? 'Followers only' : 'Public') + '</span>' +
       '<span class="badges">' + toolBadges(t) + '</span></div>' +
     '<div class="repo-actions">' +
       '<button class="btn btn-outline btn-sm" type="button" data-watch="' + esc(t.id) + '">' +
@@ -780,7 +1070,38 @@ function renderDetail(){
         icon('heart', state.liked[t.id]) + (state.liked[t.id] ? 'Liked' : 'Like') + ' <span class="count-pill">' + num(t.likes) + '</span></button>' +
       (mine ? '' : '<button class="btn btn-outline btn-sm" type="button" data-follow="' + esc(t.username) + '">' +
         icon('people') + (state.followed[t.username] ? 'Following' : 'Follow') + '</button>') +
+      ((mine || isOwnerUser)
+        ? '<button class="btn btn-outline btn-sm" type="button" data-edit-tool="' + esc(t.id) + '">Edit tool</button>' +
+          '<button class="btn btn-danger btn-sm" type="button" data-delete-own="' + esc(t.id) + '">Delete tool</button>'
+        : '') +
     '</div></div>' +
+    ((mine || isOwnerUser)
+      ? '<form id="editToolForm" class="edit-tool-form hidden"><h3 class="gh-h3">Edit tool</h3>' +
+        '<div class="rel-grid"><div class="field"><label for="etTitle">Tool name</label>' +
+        '<input type="text" id="etTitle" maxlength="90" value="' + esc(t.title) + '"></div>' +
+        '<div class="field"><label for="etCategory">Category</label><select id="etCategory">' +
+        CATEGORIES.map(function(c){ return '<option' + (c === t.category ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') +
+        '</select></div></div>' +
+        '<div class="field"><label for="etDesc">Description</label>' +
+        '<textarea id="etDesc" maxlength="2000">' + esc(t.description) + '</textarea></div>' +
+        '<div class="field"><label for="etReadme">README.md</label>' +
+        '<textarea id="etReadme" maxlength="8000" rows="8">' + esc(t.readme || '') + '</textarea></div>' +
+        '<div class="rel-grid"><div class="field"><label for="etTopics">Topics (comma separated)</label>' +
+        '<input type="text" id="etTopics" value="' + esc(t.topics || '') + '"></div>' +
+        '<div class="field"><label for="etLang">Language</label>' +
+        '<input type="text" id="etLang" maxlength="40" value="' + esc(t.language || '') + '"></div>' +
+        '<div class="field"><label for="etLicense">License</label><select id="etLicense">' +
+        ['','MIT','Apache-2.0','GPL-3.0','BSD-3-Clause','Unlicense','Proprietary','Other'].map(function(l){
+          return '<option value="' + esc(l) + '"' + (l === (t.license || '') ? ' selected' : '') + '>' + (l || 'No license') + '</option>';
+        }).join('') + '</select></div>' +
+        '<div class="field"><label for="etVis">Visibility</label><select id="etVis">' +
+        '<option value="public"' + (t.visibility !== 'followers' ? ' selected' : '') + '>Public</option>' +
+        '<option value="followers"' + (t.visibility === 'followers' ? ' selected' : '') + '>Followers only (VIP)</option>' +
+        '</select></div></div>' +
+        '<button class="btn btn-red" type="submit">Save changes</button> ' +
+        '<button class="btn btn-outline" type="button" data-edit-cancel="1">Cancel</button>' +
+        '<p class="hint">File yahan change nahi hoti — nayi file ke liye neeche New Version upload karo, Owner review hoga.</p></form>'
+      : '') +
     '<p class="repo-sub">@' + esc(t.username) + ' · ' + fmtDate(t.createdAt) +
       (t.language ? ' · <span class="lang-dot" aria-hidden="true"></span>' + esc(t.language) : '') +
       (t.version ? ' · v' + esc(t.version) : '') + '</p>' +
@@ -793,7 +1114,11 @@ function renderDetail(){
       '<button type="button" class="repo-tab" data-scroll="activitySection">' + icon('clock') + 'Activity</button>' +
     '</nav></div>' +
     '<div class="detail-grid"><div>' +
-      
+      '<div class="tool-files" id="filesSection">' +
+        '<div class="tool-files-head"><span>' + icon('repo') + 'Files</span>' +
+        '<span class="tool-files-count" id="toolFilesCount">Loading…</span></div>' +
+        '<div id="toolFilesBox"><div class="loading">Loading files…</div></div>' +
+      '</div>' +
       '<div class="readme-box" id="readmeSection"><div class="readme-head">README.md</div><div class="readme-body">' +
         (t.readme ? renderReadme(t.readme)
                   : '<p style="color:var(--muted)">The uploader has not written a README yet.</p>') +
@@ -807,7 +1132,7 @@ function renderDetail(){
           '<input type="text" id="relVersion" maxlength="20" placeholder="e.g. 1.1.0"></div>' +
           '<div class="field"><label for="relNotes">Release notes</label>' +
           '<input type="text" id="relNotes" maxlength="2000" placeholder="What changed in this version?"></div></div>' +
-          '<div class="field"><label>Version file (maximum 1 GB, saved in your own Drive)</label>' +
+          '<div class="field"><label>Version file (maximum 1 GB' + (isOwnerUser ? ', Owner Drive mein save hogi — connect nahi karna' : ', saved in your own Drive') + ')</label>' +
           '<div class="file-pick"><input type="file" id="relFile"></div></div>' +
           '<button class="btn btn-red" type="submit" id="releaseSubmit">Publish New Version</button>' +
           '<p class="hint" style="color:var(--muted);font-size:13px">Members watching this tool will get a notice about the new version.</p></form>'
@@ -822,12 +1147,18 @@ function renderDetail(){
       '<div class="field"><label for="issueBody">Issue detail</label>' +
       '<textarea id="issueBody" maxlength="2000" placeholder="What happened? Steps to reproduce, error messages, your system…"></textarea></div>' +
       '<button class="btn btn-red" type="submit">Open Issue</button></form>' +
+      (state.related.length
+        ? '<h2 class="gh-h2" id="relatedSection">Related tools</h2>' +
+          '<div class="tool-grid related-grid">' +
+          state.related.map(function(rt){ return toolCard(rt); }).join('') + '</div>'
+        : '') +
       '<h2 class="gh-h2" id="contribSection">Contributors</h2>' + contribHtml +
       '<h2 class="gh-h2" id="activitySection">Activity</h2>' + activityHtml +
     '</div>' +
     '<aside class="side-box"><h3>About</h3><p class="about-desc">' + esc(t.description) + '</p>' + topicChips(t.topics) +
       '<div class="kv"><span>Category</span><b>' + esc(t.category) + '</b></div>' +
-      (t.language ? '<div class="kv"><span>Language</span><b>' + esc(t.language) + '</b></div>' : '') +
+      (t.language ? '<div class="kv"><span>Language</span><b>' + esc(t.language) + '</b></div>' +
+        '<div class="lang-box lang-box-side">' + languagesBar([t]) + '</div>' : '') +
       (t.license ? '<div class="kv"><span>License</span><b>' + esc(t.license) + '</b></div>' : '') +
       (t.version ? '<div class="kv"><span>Latest version</span><b>v' + esc(t.version) + '</b></div>' : '') +
       '<div class="kv"><span>Open issues</span><b>' + num(t.openIssues) + '</b></div>' +
@@ -850,6 +1181,20 @@ function renderDetail(){
       '<p style="font-size:13px;color:var(--muted);margin:8px 0 0">Guests can read this page, its README and issues. Downloading, sharing, starring, watching and opening issues need a NullAll account. This file is stored in the uploader&rsquo;s own Google Drive — if they delete it or make it private, downloads stop. Warning: anyone who gets the download link can download, even without an account, so never share your download link outside NullAll.</p>' +
     '</aside></div>';
 
+  var etForm = $('editToolForm');
+  if (etForm) etForm.addEventListener('submit', function(e){
+    e.preventDefault();
+    runBusy('editTool:'+t.id, e.target.querySelector('button[type="submit"]'), 'Loading...', function(){
+      return api('editTool', {toolId:t.id, title:$('etTitle').value.trim(),
+        description:$('etDesc').value.trim(), readme:$('etReadme').value,
+        topics:$('etTopics').value.trim(), language:$('etLang').value.trim(),
+        license:$('etLicense').value, category:$('etCategory').value,
+        visibility:$('etVis').value});
+    }).then(function(res){
+      toast(res.message || 'Tool update ho gaya hai.');
+      openTool(t.id, true); loadTools();
+    }).catch(function(err){ toast(err.message); });
+  });
   $('issueForm').addEventListener('submit', function(e){
     e.preventDefault();
     if (!requireLogin('open issues')) return;
@@ -890,6 +1235,20 @@ function renderDetail(){
     var btn = $('releaseSubmit');
     if (btn.getAttribute('data-loading') === '1') return;
     setBtnLoading(btn, true, 'Loading... Uploading new version');
+    if (isOwnerUser()) {
+      ownerUpload(file, 'release', function(p){
+        btn.innerHTML = spinnerHtml('Uploading new version… ' + p + '%');
+      }).then(function(up){
+        return api('addRelease', {toolId:t.id, version:version, notes:notes,
+          fileId:up.fileId, fileName:file.name, fileSize:file.size,
+          proof:up.proof, ownerDrive:true});
+      }).then(function(){
+        toast('Version ' + version + ' published. Watchers have been notified.');
+        openTool(t.id); loadTools();
+      }).then(function(){ setBtnLoading(btn, false); })
+      .catch(function(err){ setBtnLoading(btn, false); toast(err.message); });
+      return;
+    }
     var start = ensureDriveToken();
     start.then(function(){ return findOrCreateUserFolder(state.user.username); })
       .then(function(folderId){
@@ -914,6 +1273,69 @@ function renderDetail(){
         toast(err.message);
       });
   });
+  loadToolFiles(t.id);
+}
+
+/* Tool ki saari files (listToolFiles) — naam path ke saath, size,
+   har file ka download (login lazmi). Lambi list capped render. */
+var toolFilesShowLimit = 200;
+function loadToolFiles(toolId){
+  var box = $('toolFilesBox'), count = $('toolFilesCount');
+  if (!box) return;
+  toolFilesShowLimit = 200;
+  api('listToolFiles', {toolId:toolId}).then(function(res){
+    if (!state.detail || state.detail.id !== toolId) return;
+    var files = res.files || [];
+    state.toolFiles = files;
+    if (count) count.textContent = files.length +
+      (files.length === 1 ? ' file' : ' files');
+    renderToolFiles();
+  }).catch(function(err){
+    if (count) count.textContent = '';
+    box.innerHTML = '<p class="tool-files-empty">Files list load nahi ho saki. ' +
+      esc(err.message || '') + '</p>';
+  });
+}
+function renderToolFiles(){
+  var box = $('toolFilesBox');
+  if (!box) return;
+  var files = state.toolFiles || [];
+  if (!files.length) {
+    box.innerHTML = '<p class="tool-files-empty">Is tool ki file list khaali hai.</p>';
+    return;
+  }
+  var shown = files.slice(0, toolFilesShowLimit);
+  box.innerHTML = '<ul class="tool-files-list">' + shown.map(function(f){
+    return '<li class="tool-file-row">' +
+      '<span class="tool-file-name" title="' + esc(f.fileName) + '">' +
+        icon('repo') + esc(f.fileName) + '</span>' +
+      '<span class="tool-file-size">' + fmtSize(f.fileSize) + '</span>' +
+      '<span class="tool-file-date">' + fmtDate(f.createdAt) + '</span>' +
+      '<button class="btn btn-outline btn-sm" type="button" data-file-download="' +
+        esc(f.id) + '">' + icon('download') + 'Download</button></li>';
+  }).join('') + '</ul>' +
+  (files.length > shown.length
+    ? '<p class="hint">Pehli ' + shown.length + ' files dikhai ja rahi hain — kul ' +
+      files.length + ' files. <button class="auth-link" type="button" id="toolFilesMore">Aur dikhao</button></p>'
+    : '');
+  var more = $('toolFilesMore');
+  if (more) more.addEventListener('click', function(){
+    toolFilesShowLimit += 500; renderToolFiles();
+  });
+}
+function doDownloadToolFile(fileRecordId, btn){
+  if (!requireLogin('download tools')) return;
+  return runBusy('filedl:' + fileRecordId, btn, 'Loading...', function(){
+    return api('downloadToolFile', {fileRecordId:fileRecordId}).then(function(res){
+      var url = safeDriveUrl(res.downloadUrl);
+      if (url) {
+        window.open(url, '_blank', 'noopener');
+        toast('Download started' + (res.fileName ? ': ' + res.fileName : '') + '.');
+      } else {
+        toast('The download link could not be created. The file may have been deleted or made private by its uploader.');
+      }
+    }).catch(function(err){ toast(err.message); });
+  });
 }
 
 /* ---------------- profile ---------------- */
@@ -928,6 +1350,11 @@ function openProfile(username, profileName, isOwner){
       if (res.profile.followingByMe) state.followed[username] = true;
     }
     state.pinnedTools = res.pinnedTools || [];
+    state.pinnedIds = res.pinnedIds || state.pinnedTools.map(function(t){ return t.id; });
+    state.manualPins = !!res.manualPins;
+    state.profileTools = res.tools || [];
+    state.starredTools = res.starredTools || [];
+    state.activityDays = res.activityDays || {};
     state.profileActivity = res.activity || [];
     (res.tools || []).forEach(function(t){
       if (t.starredByMe) state.starred[t.id] = true;
@@ -950,13 +1377,107 @@ function peopleList(list, emptyText){
       '<span>@' + esc(u.username) + '</span></span></button>';
   }).join('') + '</div>';
 }
+var LANG_COLORS = ['#c8102e','#3572A5','#f1e05a','#00ADD8','#dea584','#89e051',
+  '#b07219','#701516','#2b7489','#e34c26','#563d7c','#3178c6'];
+function languagesBar(tools){
+  var counts = Object.create(null), total = 0;
+  (tools || []).forEach(function(t){
+    var lang = String(t.language || '').trim();
+    if (!lang) return;
+    counts[lang] = (counts[lang] || 0) + 1; total++;
+  });
+  var langs = Object.keys(counts).sort(function(a,b){ return counts[b] - counts[a]; });
+  if (!total || !langs.length) return '';
+  var bar = langs.map(function(lang, i){
+    var pct = Math.round(counts[lang] / total * 1000) / 10;
+    return '<span style="width:' + pct + '%;background:' +
+      LANG_COLORS[i % LANG_COLORS.length] + '" title="' + esc(lang) + ' ' + pct + '%"></span>';
+  }).join('');
+  var legend = langs.map(function(lang, i){
+    var pct = Math.round(counts[lang] / total * 1000) / 10;
+    return '<span class="lang-legend"><span class="lang-dot" style="background:' +
+      LANG_COLORS[i % LANG_COLORS.length] + '"></span><b>' + esc(lang) + '</b> ' + pct + '%</span>';
+  }).join('');
+  return '<div class="lang-bar" role="img" aria-label="Languages: ' +
+    esc(langs.join(', ')) + '">' + bar + '</div><div class="lang-legends">' + legend + '</div>';
+}
+function contributionGraph(days){
+  days = days || {};
+  var today = new Date(); today.setHours(0,0,0,0);
+  var start = new Date(today); start.setDate(start.getDate() - 181);
+  start.setDate(start.getDate() - start.getDay()); /* Sunday se shuru */
+  var cells = [], total = 0, d = new Date(start);
+  while (d <= today) {
+    var key = d.getFullYear() + '-' +
+      String(d.getMonth() + 1).padStart(2, '0') + '-' +
+      String(d.getDate()).padStart(2, '0');
+    var n = num(days[key]); total += n;
+    var lvl = n === 0 ? 0 : n === 1 ? 1 : n === 2 ? 2 : n <= 4 ? 3 : 4;
+    cells.push('<span class="cg-cell cg-' + lvl + '" title="' + n +
+      ' contribution' + (n === 1 ? '' : 's') + ' on ' + fmtDate(key) + '"></span>');
+    d.setDate(d.getDate() + 1);
+  }
+  return '<section class="contrib-box" aria-label="Contribution activity">' +
+    '<h2 class="gh-h2" style="margin-top:0">' + total + ' contribution' +
+    (total === 1 ? '' : 's') + ' in the last 6 months</h2>' +
+    '<div class="cg-scroll"><div class="cg-grid">' + cells.join('') + '</div></div>' +
+    '<div class="cg-legend">Less <span class="cg-cell cg-0"></span><span class="cg-cell cg-1"></span>' +
+    '<span class="cg-cell cg-2"></span><span class="cg-cell cg-3"></span><span class="cg-cell cg-4"></span> More' +
+    '<span class="cg-note">Asal activity: tool uploads, releases, issues aur stars.</span></div></section>';
+}
+function profileReadmeHtml(p, mine){
+  var readme = (mine && state.user && state.user.profileReadme != null)
+    ? state.user.profileReadme : (p.profileReadme || '');
+  var head = '<div class="profile-readme-head"><span class="mono">' +
+    esc(p.profileName) + ' <span class="repo-slash">/</span> README.md</span>' +
+    (mine ? '<button class="btn btn-outline btn-sm" type="button" id="editProfileReadmeBtn">' +
+      icon('pencil') + (readme ? 'Edit README' : 'Add README') + '</button>' : '') + '</div>';
+  if (!readme && !mine) return '';
+  var body = readme
+    ? '<div class="readme-body profile-readme-body" id="profileReadmeView">' +
+      renderReadme(readme) + '</div>'
+    : '<div class="profile-readme-empty" id="profileReadmeView">' +
+      '<h3>' + icon('book') + ' Apni profile README likho</h3>' +
+      '<p>GitHub profile README ki tarhan — apne baare mein, apne tools, skills aur links. ' +
+      'Profile khulne par sab se upar yehi dikhegi.</p></div>';
+  var editor = mine
+    ? '<div class="hidden" id="profileReadmeEditor">' +
+      '<div class="readme-tabs" role="tablist" aria-label="Profile README editor">' +
+      '<button type="button" class="readme-tab active" id="prWriteTab" role="tab" aria-selected="true">Write</button>' +
+      '<button type="button" class="readme-tab" id="prPreviewTab" role="tab" aria-selected="false">Preview</button></div>' +
+      '<textarea id="profileReadmeText" maxlength="20000" rows="12" ' +
+      'placeholder="# Hi, main ek security researcher hoon&#10;&#10;Mere tools, skills aur kaam yahan likho…">' +
+      esc(readme) + '</textarea>' +
+      '<div class="readme-preview readme-body hidden" id="profileReadmePreview" aria-live="polite"></div>' +
+      '<div class="hint"><span id="profileReadmeCount"></span> · Markdown chalta hai: # heading, - list, **bold**, `code`, ``` code block ```, [link](https://example.com). Paste normal hai.</div>' +
+      '<div class="editor-actions"><button class="btn btn-red btn-sm" type="button" id="saveProfileReadmeBtn">Save README</button>' +
+      '<button class="btn btn-outline btn-sm" type="button" id="cancelProfileReadmeBtn">Cancel</button></div></div>'
+    : '';
+  return '<section class="profile-readme" id="profileReadmeCard" aria-label="Profile README">' +
+    head + body + editor + '</section>';
+}
+function pinnedCard(t, mine, idx, total){
+  var controls = mine
+    ? '<div class="pin-controls">' +
+      '<span class="pin-grip" title="Drag karke aage peeche karo" aria-hidden="true">' + icon('grip') + '</span>' +
+      '<button type="button" class="pin-btn" data-pin-move="-1" data-pin-id="' + esc(t.id) + '"' +
+      (idx === 0 ? ' disabled' : '') + ' aria-label="Move pin up" title="Upar karo">↑</button>' +
+      '<button type="button" class="pin-btn" data-pin-move="1" data-pin-id="' + esc(t.id) + '"' +
+      (idx === total - 1 ? ' disabled' : '') + ' aria-label="Move pin down" title="Neeche karo">↓</button>' +
+      '<button type="button" class="pin-btn" data-pin-remove="' + esc(t.id) +
+      '" aria-label="Unpin tool" title="Unpin">' + icon('x') + '</button></div>'
+    : '';
+  return '<div class="pin-wrap"' + (mine ? ' draggable="true" data-pin-wrap="' + esc(t.id) + '"' : '') + '>' +
+    controls + toolCard(t) + '</div>';
+}
 function renderProfile(tools){
   var p = state.profile;
   var mine = state.user && state.user.username === p.username;
   if (mine) { p.profileName = state.user.profileName; p.isOwner = !!state.user.isOwner; p.isVip = !!state.user.isVip; p.profileImageUrl = state.user.profileImageUrl || ''; p.bio = state.user.bio || p.bio || ''; }
   var totalDownloads = tools.reduce(function(s,t){ return s + num(t.downloads); }, 0);
+  var pinnedIds = state.pinnedIds || [];
   $('profileWrap').innerHTML =
-    
+
     '<div class="gh-profile"><div class="profile-head' + (p.isVip && !p.isOwner ? ' vip-head' : '') + '">' + profileAvatar(p, 'lg') +
     '<div style="flex:1;min-width:240px"><h1>' + esc(p.profileName) + memberBadge(p) + '</h1>' +
     '<div class="uname">@' + esc(p.username) + ' · ' + tools.length + ' tool' + (tools.length === 1 ? '' : 's') +
@@ -966,31 +1487,37 @@ function renderProfile(tools){
     (mine
       ? '<form id="profileImageForm" style="margin-top:18px;max-width:420px">' +
         '<div class="field"><label for="profileImageFile">' + icon('image') + ' Profile image (maximum ' +
-        (p.isOwner ? '10' : '5') + ' MB — GIF, WebP, PNG, JPG, BMP, AVIF, SVG, ICO)</label>' +
-        '<input type="file" id="profileImageFile" accept="image/*,.gif,.webp,.png,.jpg,.jpeg,.bmp,.avif,.svg,.ico">' +
-        '<div class="hint">Har kisam ki image chalegi, animated GIF bhi chalti rahegi. Image aap ki apni Google Drive mein save hoti hai.</div></div>' +
+        (p.isOwner ? '10' : '5') + ' MB — PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO, TIFF, HEIC)</label>' +
+        '<input type="file" id="profileImageFile" accept="image/*,.heic,.heif,.tif,.tiff">' +
+        '<div class="hint">Drag &amp; drop karo ya click karke chuno. Har kisam ki image chalegi, animated GIF bhi chalti rahegi. Image aap ki apni Google Drive mein save hoti hai.</div></div>' +
         '<button class="btn" type="submit" id="profileImageSubmit">' + icon('upload') + 'Upload Profile Image</button>' +
         (safeProfileImageUrl(p.profileImageUrl)
           ? ' <button class="btn btn-outline" type="button" id="removeProfileImageBtn">' + icon('x') + 'Remove Image</button>' : '') +
         '</form>'
       : '') +
-    (mine && p.isOwner
-      ? '<div class="hint" style="margin-top:18px">Your profile name <b>OWNER</b> is permanent and cannot be changed. Your username @' + esc(p.username) + ' is permanent too.</div>'
-      : mine
+    (mine
       ? '<form id="editProfileForm" style="margin-top:18px;max-width:420px">' +
-        '<div class="field"><label for="editProfileName">Change profile name</label>' +
-        '<input type="text" id="editProfileName" maxlength="40" value="' + esc(p.profileName) + '">' +
-        '<div class="hint">Your username @' + esc(p.username) + ' is permanent and cannot change. Your logo updates with your profile name.</div></div>' +
-        '<button class="btn" type="submit">Save Profile Name</button></form>'
+        (p.isOwner
+          ? '<div class="hint">Your profile name <b>OWNER</b> is permanent and cannot be changed. Your username @' + esc(p.username) + ' is permanent too.</div>'
+          : '<div class="field"><label for="editProfileName">Profile name</label>' +
+            '<input type="text" id="editProfileName" maxlength="40" value="' + esc(p.profileName) + '">' +
+            '<div class="hint">Your username @' + esc(p.username) + ' is permanent and cannot change.</div></div>') +
+        '<div class="field"><label for="editBio">Bio</label>' +
+        '<textarea id="editBio" maxlength="160" rows="2" placeholder="Tell people about yourself">' +
+        esc(p.bio || '') + '</textarea><div class="hint">Maximum 160 characters.</div></div>' +
+        '<button class="btn" type="submit">Save profile</button> ' +
+        '<button class="btn btn-outline" type="button" data-open-settings="profile">' + icon('gear') + 'Settings</button></form>'
       : '<div style="margin-top:18px"><button class="btn btn-follow" type="button" data-follow="' + esc(p.username) + '">' +
         icon('people') + (state.followed[p.username] ? 'Unfollow' : 'Follow') + '</button></div>') +
     '</div></div><div class="gh-profile-main">' +
     '<nav class="profile-tabs" aria-label="Profile sections">' +
       '<button type="button" class="profile-tab active" data-scroll="profileOverview">' + icon('repo') + 'Overview</button>' +
       '<button type="button" class="profile-tab" data-scroll="profileTools">' + icon('code') + 'Tools <span class="count-pill">' + tools.length + '</span></button>' +
+      '<button type="button" class="profile-tab" data-scroll="profileStarred">' + icon('star') + 'Stars <span class="count-pill">' + state.starredTools.length + '</span></button>' +
       '<button type="button" class="profile-tab" data-scroll="profileFollowers">' + icon('people') + 'Followers <span class="count-pill">' + num(p.followers) + '</span></button>' +
       '<button type="button" class="profile-tab" data-scroll="profileActivity">' + icon('clock') + 'Activity</button>' +
     '</nav><div id="profileOverview"></div>' +
+    profileReadmeHtml(p, mine) +
     (p.analytics
       ? '<div class="vip-analytics"><h2>' + icon('star', true) + (p.isOwner ? ' Your Owner Analytics' : ' Your VIP Analytics') + '</h2>' +
         (state.user && !state.user.isOwner && state.user.vipExpiresAt
@@ -1003,16 +1530,46 @@ function renderProfile(tools){
         '<div><b>' + num(p.analytics.followers) + '</b><span>Followers</span></div>' +
         '</div><p style="margin:10px 0 0;font-size:13px">Only you can see these numbers.</p></div>'
       : '') +
-    (state.pinnedTools.length
-      ? '<h2 class="gh-h2">Pinned</h2>' +
-        '<div class="tool-grid pinned-grid">' + state.pinnedTools.map(toolCard).join('') + '</div>'
+    '<div class="section-head pin-head"><h2 class="gh-h2">Pinned</h2>' +
+    (mine && tools.length
+      ? '<button class="btn btn-outline btn-sm" type="button" id="customizePinsBtn">' +
+        icon('pin') + 'Customize your pins</button>' : '') + '</div>' +
+    (mine && tools.length
+      ? '<div class="pin-customize hidden" id="pinCustomize">' +
+        '<p class="hint" style="margin:0 0 10px">Zyada se zyada 6 tools pin karo. Order badalne ke liye card ko <b>drag</b> karo, ya ↑ ↓ button dabao — mobile par bhi asaan hai.</p>' +
+        tools.map(function(t){
+          var on = pinnedIds.indexOf(t.id) !== -1;
+          return '<label class="pin-pick"><input type="checkbox" data-pin-pick="' + esc(t.id) + '"' +
+            (on ? ' checked' : '') + '><span><b>' + esc(t.title) + '</b>' +
+            '<span>' + esc(t.description || '') + '</span></span></label>';
+        }).join('') +
+        '<div class="editor-actions"><button class="btn btn-red btn-sm" type="button" id="savePinsBtn">Save pins</button>' +
+        '<button class="btn btn-outline btn-sm" type="button" id="cancelPinsBtn">Cancel</button></div></div>'
       : '') +
+    (state.pinnedTools.length
+      ? '<div class="tool-grid pinned-grid" id="pinnedGrid">' +
+        state.pinnedTools.map(function(t, idx){
+          return pinnedCard(t, mine, idx, state.pinnedTools.length);
+        }).join('') + '</div>'
+      : '<div class="empty"><h3>No pinned tools yet</h3><p>' +
+        (mine ? 'Apne best tools yahan pin karo — Customize your pins dabao.'
+              : 'This profile has not pinned a tool yet.') + '</p></div>') +
+    contributionGraph(state.activityDays) +
+    (languagesBar(tools)
+      ? '<h2 class="gh-h2">Languages</h2><div class="lang-box">' + languagesBar(tools) + '</div>' : '') +
     '<h2 class="gh-h2" id="profileTools">Tools</h2>' +
     (tools.length
-      ? '<div class="tool-grid">' + tools.map(toolCard).join('') + '</div>'
+      ? '<div class="tool-grid">' + tools.map(function(t){
+          return toolCard(t, mine ? {pin: pinnedIds.indexOf(t.id) !== -1} : null);
+        }).join('') + '</div>'
       : '<div class="empty"><h3>No public tools yet</h3><p>' +
         (mine ? 'Upload your first tool — it becomes public after the Owner approves it.'
               : 'This profile has not published a tool yet.') + '</p></div>') +
+    '<h2 class="gh-h2" id="profileStarred">Starred tools <span class="count-pill">' +
+    state.starredTools.length + '</span></h2>' +
+    (state.starredTools.length
+      ? '<div class="tool-grid">' + state.starredTools.map(function(t){ return toolCard(t); }).join('') + '</div>'
+      : '<p style="color:var(--muted)">No starred tools yet.</p>') +
     '<h2 class="gh-h2" id="profileFollowers">Followers</h2>' +
     '<p style="color:var(--muted)"><b>' + num(p.followers) + '</b> followers · <b>' +
     num(p.following) + '</b> following</p>' +
@@ -1028,20 +1585,18 @@ function renderProfile(tools){
   var form = $('editProfileForm');
   if (form) form.addEventListener('submit', function(e){
     e.preventDefault();
-    var name = $('editProfileName').value.trim().replace(/\s+/g, ' ');
-    if (name.length < 2 || name.length > 40) { toast('Profile name must be 2–40 characters.'); return; }
-    if (state.user && state.user.isOwner && name !== 'OWNER') {
-      toast('Your profile name OWNER is permanent and cannot be changed.'); return;
-    }
+    var nameEl = $('editProfileName');
+    var name = nameEl ? nameEl.value.trim().replace(/\s+/g, ' ') : p.profileName;
+    if (!p.isOwner && (name.length < 2 || name.length > 40)) { toast('Profile name must be 2–40 characters.'); return; }
     if (isReservedName(name) && !(state.user && state.user.isOwner)) {
       toast('That profile name is reserved. OWNER and VIP names cannot be used.'); return;
     }
     runBusy('editProfile', e.target.querySelector('button[type="submit"]'), 'Loading...', function(){
-      return api('updateProfile', {profileName:name});
+      return api('updateProfile', {profileName:name, bio:$('editBio').value.trim()});
     }).then(function(res){
-      if (res.user) state.user = res.user; else state.user.profileName = name;
+      if (res.user) state.user = res.user;
       renderHeader(); openProfile(p.username, name, p.isOwner); loadTools();
-      toast('Profile name updated. Your logo has been regenerated.');
+      toast('Profile updated.');
     }).catch(function(err){ toast(err.message); });
   });
   var imgForm = $('profileImageForm');
@@ -1054,6 +1609,142 @@ function renderProfile(tools){
   var removeImgBtn = $('removeProfileImageBtn');
   if (removeImgBtn) removeImgBtn.addEventListener('click', function(){
     removeProfileImage(function(){ openProfile(p.username, p.profileName, p.isOwner); }, removeImgBtn);
+  });
+  bindProfileReadme(p, mine);
+  bindPins(p, mine, tools);
+}
+function bindProfileReadme(p, mine){
+  if (!mine) return;
+  var editBtn = $('editProfileReadmeBtn'), editor = $('profileReadmeEditor'),
+      view = $('profileReadmeView'), ta = $('profileReadmeText');
+  if (!editBtn || !editor || !ta) return;
+  bindReadmeTabs(ta, $('profileReadmePreview'), $('prWriteTab'), $('prPreviewTab'));
+  function count(){
+    var c = $('profileReadmeCount');
+    if (c) c.textContent = ta.value.length + ' / 20000 characters';
+  }
+  ta.addEventListener('input', count); count();
+  editBtn.addEventListener('click', function(){
+    editor.classList.remove('hidden');
+    if (view) view.classList.add('hidden');
+    editBtn.classList.add('hidden'); ta.focus();
+  });
+  $('cancelProfileReadmeBtn').addEventListener('click', function(){
+    openProfile(p.username, p.profileName, p.isOwner);
+  });
+  $('saveProfileReadmeBtn').addEventListener('click', function(){
+    var btn = $('saveProfileReadmeBtn');
+    runBusy('profileReadme', btn, 'Loading... Saving', function(){
+      return api('updateProfile', {profileName:p.profileName, profileReadme:ta.value});
+    }).then(function(res){
+      if (res.user) state.user = res.user;
+      toast('Profile README saved.');
+      openProfile(p.username, p.profileName, p.isOwner);
+    }).catch(function(err){ toast(err.message); });
+  });
+}
+function savePinOrder(ids, p){
+  return api('setPinOrder', {toolIds:ids}).then(function(res){
+    state.pinnedIds = res.pinnedIds || ids;
+    state.manualPins = true;
+    openProfile(p.username, p.profileName, p.isOwner);
+    toast('Pinned tools updated.');
+  }).catch(function(err){ toast(err.message); });
+}
+function bindPins(p, mine, tools){
+  if (!mine) return;
+  var customizeBtn = $('customizePinsBtn'), panel = $('pinCustomize');
+  if (customizeBtn && panel) {
+    customizeBtn.addEventListener('click', function(){
+      panel.classList.toggle('hidden');
+    });
+    $('cancelPinsBtn').addEventListener('click', function(){
+      panel.classList.add('hidden');
+    });
+    Array.prototype.forEach.call(panel.querySelectorAll('[data-pin-pick]'), function(cb){
+      cb.addEventListener('change', function(){
+        var picked = panel.querySelectorAll('[data-pin-pick]:checked').length;
+        if (picked > 6) {
+          cb.checked = false;
+          toast('Zyada se zyada 6 tools pin ho sakte hain.');
+        }
+      });
+    });
+    $('savePinsBtn').addEventListener('click', function(){
+      /* Pehle purana order rakho, naye pin aakhir mein. */
+      var picked = Array.prototype.map.call(
+        panel.querySelectorAll('[data-pin-pick]:checked'),
+        function(cb){ return cb.getAttribute('data-pin-pick'); });
+      var ordered = (state.pinnedIds || []).filter(function(id){
+        return picked.indexOf(id) !== -1;
+      }).concat(picked.filter(function(id){
+        return (state.pinnedIds || []).indexOf(id) === -1;
+      }));
+      runBusy('savePins', $('savePinsBtn'), 'Loading... Saving', function(){
+        return savePinOrder(ordered, p);
+      });
+    });
+  }
+  /* Up / down / unpin buttons (mobile friendly). */
+  Array.prototype.forEach.call(document.querySelectorAll('[data-pin-move]'), function(b){
+    b.addEventListener('click', function(){
+      var ids = state.pinnedTools.map(function(t){ return t.id; });
+      var i = ids.indexOf(b.getAttribute('data-pin-id'));
+      var j = i + Number(b.getAttribute('data-pin-move'));
+      if (i < 0 || j < 0 || j >= ids.length) return;
+      var tmp = ids[i]; ids[i] = ids[j]; ids[j] = tmp;
+      savePinOrder(ids, p);
+    });
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-pin-remove]'), function(b){
+    b.addEventListener('click', function(){
+      var ids = state.pinnedTools.map(function(t){ return t.id; })
+        .filter(function(id){ return id !== b.getAttribute('data-pin-remove'); });
+      savePinOrder(ids, p);
+    });
+  });
+  /* Pin / unpin from the Tools list. */
+  Array.prototype.forEach.call(document.querySelectorAll('[data-pin-tool]'), function(b){
+    b.addEventListener('click', function(){
+      var id = b.getAttribute('data-pin-tool');
+      var ids = (state.pinnedIds || []).slice();
+      if (ids.indexOf(id) !== -1) ids = ids.filter(function(x){ return x !== id; });
+      else {
+        if (ids.length >= 6) { toast('Zyada se zyada 6 tools pin ho sakte hain. Pehle ek unpin karo.'); return; }
+        ids.push(id);
+      }
+      savePinOrder(ids, p);
+    });
+  });
+  /* Drag & drop reorder (desktop). */
+  var dragId = '';
+  Array.prototype.forEach.call(document.querySelectorAll('[data-pin-wrap]'), function(w){
+    w.addEventListener('dragstart', function(e){
+      dragId = w.getAttribute('data-pin-wrap');
+      w.classList.add('pin-dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', dragId); } catch(err){}
+      }
+    });
+    w.addEventListener('dragend', function(){ w.classList.remove('pin-dragging'); });
+    w.addEventListener('dragover', function(e){
+      if (!dragId || dragId === w.getAttribute('data-pin-wrap')) return;
+      e.preventDefault();
+      w.classList.add('pin-drop-target');
+    });
+    w.addEventListener('dragleave', function(){ w.classList.remove('pin-drop-target'); });
+    w.addEventListener('drop', function(e){
+      e.preventDefault(); e.stopPropagation();
+      w.classList.remove('pin-drop-target');
+      var targetId = w.getAttribute('data-pin-wrap');
+      if (!dragId || dragId === targetId) return;
+      var ids = state.pinnedTools.map(function(t){ return t.id; });
+      ids.splice(ids.indexOf(dragId), 1);
+      ids.splice(ids.indexOf(targetId), 0, dragId);
+      dragId = '';
+      savePinOrder(ids, p);
+    });
   });
 }
 
@@ -1093,17 +1784,17 @@ function doShare(toolId, btn){
   }).catch(function(err){ toast(err.message); }); });
 }
 function refreshToggleButtons(toolId){
-  Array.prototype.forEach.call(document.querySelectorAll('[data-star="' + toolId + '"]'), function(b){
+  Array.prototype.forEach.call(document.querySelectorAll('[data-star="' + escSel(toolId) + '"]'), function(b){
     var pill = b.querySelector('.count-pill');
     b.innerHTML = icon('star', state.starred[toolId]) + (state.starred[toolId] ? 'Starred' : 'Star') +
       (pill ? ' <span class="count-pill">' + pill.textContent + '</span>' : '');
   });
-  Array.prototype.forEach.call(document.querySelectorAll('[data-like="' + toolId + '"]'), function(b){
+  Array.prototype.forEach.call(document.querySelectorAll('[data-like="' + escSel(toolId) + '"]'), function(b){
     var pill = b.querySelector('.count-pill');
     b.innerHTML = icon('heart', state.liked[toolId]) + (state.liked[toolId] ? 'Liked' : 'Like') +
       (pill ? ' <span class="count-pill">' + pill.textContent + '</span>' : '');
   });
-  Array.prototype.forEach.call(document.querySelectorAll('[data-watch="' + toolId + '"]'), function(b){
+  Array.prototype.forEach.call(document.querySelectorAll('[data-watch="' + escSel(toolId) + '"]'), function(b){
     var pill = b.querySelector('.count-pill');
     b.innerHTML = icon('eye') + (state.watching[toolId] ? 'Watching' : 'Watch') +
       (pill ? ' <span class="count-pill">' + pill.textContent + '</span>' : '');
@@ -1131,7 +1822,7 @@ function doFollow(username, btn){
     if (!$('view-profile').classList.contains('hidden') &&
         state.profile && state.profile.username === username)
       openProfile(username, state.profile.profileName, state.profile.isOwner);
-    Array.prototype.forEach.call(document.querySelectorAll('[data-follow="' + username + '"]'), function(b){
+    Array.prototype.forEach.call(document.querySelectorAll('[data-follow="' + escSel(username) + '"]'), function(b){
       if (b.classList.contains('btn-follow'))
         b.innerHTML = icon('people') + (state.followed[username] ? 'Unfollow' : 'Follow');
       else b.innerHTML = icon('people') + (state.followed[username] ? 'Following' : 'Follow');
@@ -1266,8 +1957,13 @@ function switchAuthTab(tab){
     if (first) { try { first.focus({preventScroll:true}); } catch(e){ first.focus(); } }
   }
 }
-function afterAuth(res, welcome){
-  setSession(res.token, res.user);
+function resetAuthForms(){
+  ['loginForm','signupForm','verifyForm','recoverForm1','recoverForm2']
+    .forEach(function(id){ var f = $(id); if (f) f.reset(); });
+}
+function afterAuth(res, welcome, remember){
+  resetAuthForms();
+  setSession(res.token, res.user, remember);
   showView('home');
   toast(welcome);
   loadTools(); loadNotices(); loadMyTools();
@@ -1395,9 +2091,13 @@ function driveFriendlyError(raw){
 }
 function syncDriveUi(){
   var connected = driveTokenValid();
-  var text = state.driveConnecting ? 'Connecting to Google Drive… allow the Google popup.'
+  var text = isOwnerUser() ? 'Owner Drive ready hai (NullAll-Owner folder). Aap ko apni Drive connect nahi karni — tool, naya version aur profile image seedha wahan save honge.'
+    : state.driveConnecting ? 'Connecting to Google Drive… allow the Google popup.'
     : connected ? 'Your Google Drive is connected (limited drive.file permission). Tools save in your own Drive.'
     : (state.driveLastError || 'Google Drive is not connected.');
+  Array.prototype.forEach.call(document.querySelectorAll('[data-connect-drive]'), function(b){
+    if (isOwnerUser()) b.classList.add('hidden'); else b.classList.remove('hidden');
+  });
   Array.prototype.forEach.call(document.querySelectorAll('[data-drive-dot]'), function(d){
     d.classList.toggle('on', connected);
   });
@@ -1441,7 +2141,9 @@ function waitForGoogle(timeoutMs){
         reject(driveError('Google sign-in could not load. Check your internet, turn off any blocker for accounts.google.com, then tap Try Again.'));
         return;
       }
-      if (!reloaded && (window.__gsiFailed || Date.now() - started > 4000)) {
+      if (!reloaded) {
+        /* GSI page ke saath load nahi hota (CSP saaf, page fast) —
+           pehli Drive zaroorat par yahin lazy load hota hai. */
         reloaded = true; window.__gsiFailed = false;
         var sc = document.createElement('script');
         sc.src = 'https://accounts.google.com/gsi/client';
@@ -1466,7 +2168,7 @@ function requestDriveToken(){
       var timer = setTimeout(function(){
         fail('Google Drive connection timed out. Agar Google popup khula hai to usay mukammal karo; popup nahi aaya to browser mein popups allow karke Try Again dabao.');
       }, 120000);
-      var nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      var nonce = randomHex(16);
       var client;
       try {
         client = google.accounts.oauth2.initTokenClient({
@@ -1613,7 +2315,7 @@ function getUploadProof(purpose){
     return proof;
   });
 }
-function resumableUpload(file, folderId, onProgress, appProps){
+function resumableUpload(file, folderId, onProgress, appProps, fileNameOverride){
   return driveFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
     method:'POST',
     headers:{
@@ -1622,7 +2324,7 @@ function resumableUpload(file, folderId, onProgress, appProps){
       'X-Upload-Content-Length': String(file.size)
     },
     body:(function(){
-      var meta = {name:file.name, parents:[folderId]};
+      var meta = {name:fileNameOverride || file.name, parents:[folderId]};
       /* Upload ownership proof. NOTE: Drive "properties" (not
          appProperties) — appProperties are private to the app that
          set them, and the backend is a different app, so it could
@@ -1636,6 +2338,17 @@ function resumableUpload(file, folderId, onProgress, appProps){
     if (r.status === 403) throw new Error('Google Drive refused the upload (403). Your Drive may be full or the permission was denied. Free some space or reconnect Drive, then try again.');
     var sessionUri = r.headers.get('Location');
     if (!sessionUri) throw new Error('Drive did not start the upload session.');
+    return uploadViaSession(file, sessionUri, onProgress);
+  }).then(function(created){
+    if (!created || !created.id) throw new Error('Drive upload finished without a file code.');
+    return created.id;
+  });
+}
+/* Resumable session par 8 MB chunks: progress smooth, bari file
+   (1 GB tak) bhi page hang nahi karti, network rukay to wahin se
+   resume hota hai. Aam member ki apni Drive aur Owner ki backend
+   Drive dono yahi istemal karte hain. */
+function uploadViaSession(file, sessionUri, onProgress){
     var CHUNK = 8 * 1024 * 1024; /* multiple of 256 KB, as Drive requires */
     var offset = 0;
     function queryOffset(){
@@ -1686,9 +2399,28 @@ function resumableUpload(file, folderId, onProgress, appProps){
     }
     if (file.size === 0) throw new Error('That file is empty.');
     return sendChunk();
-  }).then(function(created){
-    if (!created || !created.id) throw new Error('Drive upload finished without a file code.');
-    return created.id;
+}
+/* Sirf Owner: backend Drive (NullAll-Owner folder) mein upload.
+   Owner ko apni Drive connect nahi karni parti. Backend session
+   banata hai, browser chunks seedha Google ko bhejta hai. Aam
+   member ke liye ye rasta backend par band hai. */
+function isOwnerUser(){ return !!(state.user && state.user.isOwner); }
+function ownerUpload(file, purpose, onProgress, fileNameOverride){
+  return api('ownerUploadStart', {purpose:purpose, fileName:fileNameOverride || file.name,
+    fileSize:file.size, mimeType:file.type || 'application/octet-stream'})
+  .then(function(res){
+    var url = String(res.uploadUrl || '');
+    var parsed = null;
+    try { parsed = new URL(url); } catch(e){}
+    if (!parsed || parsed.protocol !== 'https:' ||
+        parsed.hostname !== 'www.googleapis.com' || !res.proof) {
+      throw new Error('Owner upload start nahi ho saka. Dobara try karo.');
+    }
+    return uploadViaSession(file, url, onProgress || function(){})
+      .then(function(created){
+        if (!created || !created.id) throw new Error('Upload finished without a file code.');
+        return {fileId:created.id, proof:res.proof, ownerDrive:true};
+      });
   });
 }
 function driveFileMetadata(fileId){
@@ -1709,7 +2441,9 @@ var PROFILE_IMAGE_TYPES = {
   'image/jpeg':['.jpg','.jpeg'], 'image/bmp':['.bmp'],
   'image/x-ms-bmp':['.bmp'], 'image/avif':['.avif'],
   'image/svg+xml':['.svg'], 'image/x-icon':['.ico'],
-  'image/vnd.microsoft.icon':['.ico']
+  'image/vnd.microsoft.icon':['.ico'],
+  'image/tiff':['.tif','.tiff'],
+  'image/heic':['.heic'], 'image/heif':['.heif','.heic']
 };
 function profileImageMime(file){
   var type = String(file.type || '').toLowerCase();
@@ -1717,7 +2451,9 @@ function profileImageMime(file){
   var name = String(file.name || '').toLowerCase();
   var byExt = {'.gif':'image/gif','.webp':'image/webp','.png':'image/png',
     '.jpg':'image/jpeg','.jpeg':'image/jpeg','.bmp':'image/bmp',
-    '.avif':'image/avif','.svg':'image/svg+xml','.ico':'image/x-icon'};
+    '.avif':'image/avif','.svg':'image/svg+xml','.ico':'image/x-icon',
+    '.tif':'image/tiff','.tiff':'image/tiff',
+    '.heic':'image/heic','.heif':'image/heif'};
   for (var ext in byExt) if (name.slice(-ext.length) === ext) return byExt[ext];
   return '';
 }
@@ -1728,7 +2464,7 @@ function validateProfileImageFile(file, limit, isOwner){
     var name = String(file.name || '').toLowerCase();
     var exts = PROFILE_IMAGE_TYPES[mime] || [];
     if (!mime || !exts.some(function(ext){ return name.slice(-ext.length) === ext; })) {
-      reject(new Error('Profile image sirf asal image ho sakti hai: GIF, WebP, PNG, JPG, BMP, AVIF, SVG ya ICO.'));
+      reject(new Error('Profile image sirf asal image ho sakti hai: PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO, TIFF ya HEIC/HEIF.'));
       return;
     }
     if (!file.size || file.size > limit) {
@@ -1746,16 +2482,115 @@ function validateProfileImageFile(file, limit, isOwner){
       else if (mime === 'image/jpeg') ok = b[0]===0xff && b[1]===0xd8 && b[2]===0xff;
       else if (mime === 'image/webp') ok = txt(0,4) === 'RIFF' && txt(8,12) === 'WEBP';
       else if (mime === 'image/bmp' || mime === 'image/x-ms-bmp') ok = txt(0,2) === 'BM';
-      else if (mime === 'image/avif') ok = txt(4,8) === 'ftyp' && /^(avif|avis|mif1|mif2|msf1)/.test(txt(8,12));
+      else if (mime === 'image/avif') ok = txt(4,8) === 'ftyp' && /^(avif|avis)/.test(txt(8,12));
+      else if (mime === 'image/tiff')
+        ok = (b[0]===0x49 && b[1]===0x49 && b[2]===0x2a && b[3]===0) ||
+             (b[0]===0x4d && b[1]===0x4d && b[2]===0 && b[3]===0x2a);
+      else if (mime === 'image/heic' || mime === 'image/heif')
+        ok = txt(4,8) === 'ftyp' &&
+          /^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|mif2|msf1|heif)/.test(txt(8,12));
       else if (mime === 'image/x-icon' || mime === 'image/vnd.microsoft.icon')
         ok = b[0]===0 && b[1]===0 && b[2]===1 && b[3]===0;
       else if (mime === 'image/svg+xml') {
         var head = txt(0, Math.min(b.length, 1024)).replace(/^\uFEFF/, '').trim().toLowerCase();
         ok = (head.indexOf('<svg') === 0 || head.indexOf('<?xml') === 0) && head.indexOf('<svg') !== -1;
       }
-      if (!ok) reject(new Error('Ye asal image file nahi lagti. Asal GIF, WebP, PNG, JPG, BMP, AVIF, SVG ya ICO image upload karo.'));
+      if (!ok) reject(new Error('Ye asal image file nahi lagti. Asal PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO, TIFF ya HEIC/HEIF image upload karo.'));
       else resolve(mime);
     }).catch(function(){ reject(new Error('Image check nahi ho saka. Dobara try karo.')); });
+  });
+}
+/* Static image ko upload se pehle 512x512 WebP mein compress karo
+   taake bari image kisi ka page slow/hang na kare. Animated GIF aur
+   SVG ko haath nahi lagta (animation kharab na ho). */
+function svgLooksDangerous(text){
+  /* Entity-encoded hamlay bhi pakro: &#106;avascript:, &Tab; waghera
+     pehle decode, phir check. Unquoted attributes bhi cover hain. */
+  var decoded = String(text || '')
+    .replace(/&#x([0-9a-fA-F]+);?/g, function(m, h){
+      return String.fromCharCode(parseInt(h, 16)); })
+    .replace(/&#(\d+);?/g, function(m, d){
+      return String.fromCharCode(parseInt(d, 10)); })
+    .replace(/&Tab;/gi, '\t').replace(/&NewLine;/gi, '\n')
+    .replace(/&colon;/gi, ':');
+  var flat = decoded.replace(/[\u0000-\u0020]+/g, '');
+  if (/<script[\s>]/i.test(decoded)) return true;
+  if (/<foreignObject[\s>]/i.test(decoded)) return true;
+  if (/\son\w+\s*=/i.test(decoded)) return true;
+  if (/(href|xlink:href|src|action|formaction)\s*=\s*["']?\s*(javascript|vbscript|data\s*:\s*text\/html)/i.test(decoded)) return true;
+  if (/javascript:/i.test(flat) && /(href|src|url\()/i.test(flat)) return true;
+  return false;
+}
+function sanitizeSvgFile(file){
+  /* SVG ke andar script/event handler/javascript: link mile to
+     upload REJECT — chupke se saaf karke aage nahi bhejte.
+     Display bhi sirf <img> se hota hai, inline kabhi nahi. */
+  return file.text().then(function(text){
+    if (svgLooksDangerous(text)) {
+      throw new Error('Ye SVG reject ho gayi: is ke andar script, event handler ya javascript: link hai. Saaf SVG (bina script ke), PNG ya JPG upload karo.');
+    }
+    var clean = text
+      .replace(/<script[\s\S]*?<\/script\s*>/gi, '')
+      .replace(/<foreignObject[\s\S]*?<\/foreignObject\s*>/gi, '')
+      .replace(/<(iframe|object|embed|form|input|button|link|meta|base)[^>]*>/gi, '')
+      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/(href|xlink:href)\s*=\s*("javascript:[^"]*"|'javascript:[^']*')/gi, '$1="#"')
+      .replace(/url\(\s*['"]?\s*javascript:[^)]*\)/gi, 'none');
+    if (!/<svg[\s>]/i.test(clean)) return null;
+    return new File([clean], 'profile-image.svg',
+      {type:'image/svg+xml', lastModified:Date.now()});
+  }).catch(function(err){
+    if (err && /reject ho gayi/.test(err.message || '')) throw err;
+    return null;
+  });
+}
+function optimizeProfileImage(file, mime){
+  if (mime === 'image/svg+xml') return sanitizeSvgFile(file);
+  if (mime === 'image/gif' ||
+      mime === 'image/x-icon' || mime === 'image/vnd.microsoft.icon') {
+    return Promise.resolve(file);
+  }
+  /* TIFF/HEIC/HEIF browser seedha nahi dikha sakta — canvas se
+     WebP convert lazmi hai; convert na ho to null (saaf message). */
+  var mustConvert = (mime === 'image/tiff' || mime === 'image/heic' ||
+                     mime === 'image/heif');
+  function draw(img, w, h){
+    var side = Math.min(w, h), out = Math.min(512, side);
+    var canvas = document.createElement('canvas');
+    canvas.width = out; canvas.height = out;
+    var cx = canvas.getContext('2d');
+    cx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, out, out);
+    return new Promise(function(resolve){
+      function done(blob, type, ext){
+        if (!blob) { resolve(mustConvert ? null : file); return; }
+        if (!mustConvert && blob.size >= file.size && side <= 512) { resolve(file); return; }
+        resolve(new File([blob], 'profile-image' + ext,
+          {type:type, lastModified:Date.now()}));
+      }
+      if (canvas.toBlob) {
+        canvas.toBlob(function(blob){
+          if (blob && blob.type === 'image/webp') done(blob, 'image/webp', '.webp');
+          else canvas.toBlob(function(j){ done(j, 'image/jpeg', '.jpg'); }, 'image/jpeg', 0.85);
+        }, 'image/webp', 0.85);
+      } else resolve(file);
+    });
+  }
+  if (window.createImageBitmap) {
+    return createImageBitmap(file).then(function(bmp){
+      var p = draw(bmp, bmp.width, bmp.height);
+      if (bmp.close) bmp.close();
+      return p;
+    }).catch(function(){ return mustConvert ? null : file; });
+  }
+  return new Promise(function(resolve){
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onload = function(){
+      draw(img, img.naturalWidth, img.naturalHeight).then(function(f){
+        URL.revokeObjectURL(url); resolve(f);
+      });
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); resolve(mustConvert ? null : file); };
+    img.src = url;
   });
 }
 /* Profile image upload: profile page aur Settings dono yahi flow. */
@@ -1763,11 +2598,47 @@ function uploadProfileImage(file, btn, after){
   var limit = state.user && state.user.isOwner ? 10 * 1024 * 1024 : 5 * 1024 * 1024;
   var original = btn ? btn.innerHTML : '';
   var quickOk = file && profileImageMime(file) && file.size && file.size <= limit;
-  var tokenP = quickOk ? ensureDriveToken() : Promise.resolve(''); /* popup click ke andar khulay */
+  var tokenP = (quickOk && !isOwnerUser()) ? ensureDriveToken() : Promise.resolve(''); /* popup click ke andar khulay; Owner ko Drive connect nahi karna */
   tokenP.catch(function(){});
   return validateProfileImageFile(file, limit, state.user && state.user.isOwner)
     .then(function(mime){
+      /* Animated GIF bohat bara ho to page hang karta hai — saaf
+         message ke saath roko, animation compress nahi karte. */
+      var gifLimit = state.user && state.user.isOwner ? 4 * 1024 * 1024 : 2 * 1024 * 1024;
+      if (mime === 'image/gif' && file.size > gifLimit) {
+        throw new Error('Ye animated GIF bohat bara hai (' + fmtSize(file.size) +
+          '). Smooth page ke liye GIF maximum ' + fmtSize(gifLimit) +
+          ' rakho — chhota GIF upload karo, animation waisi ki waisi chalegi.');
+      }
+      if (btn) setBtnLoading(btn, true, 'Loading... Image optimize ho rahi hai');
+      return optimizeProfileImage(file, mime).then(function(optimized){
+        if (!optimized) {
+          throw new Error(mime === 'image/svg+xml'
+            ? 'Ye SVG sahi nahi lagi ya is mein script tha jo saaf nahi ho saka. Saaf SVG, PNG ya JPG upload karo.'
+            : 'Is browser mein ye image format (TIFF/HEIC) convert nahi ho saka. ' +
+              'Image ko pehle JPG, PNG ya WebP bana kar upload karo — hang nahi hoga, bas format badalna hai.');
+        }
+        if (optimized !== file) {
+          toast('Image optimize ho gayi: ' + fmtSize(file.size) + ' → ' +
+            fmtSize(optimized.size) + ' (512×512). Page fast rahega.');
+          file = optimized;
+          mime = profileImageMime(file) || mime;
+        }
+        return mime;
+      });
+    })
+    .then(function(mime){
       if (btn) setBtnLoading(btn, true, 'Loading... Uploading image');
+      if (isOwnerUser()) {
+        return ownerUpload(file, 'image', function(p){
+          if (btn) btn.innerHTML = spinnerHtml('Loading... Uploading image ' + p + '%');
+        }).then(function(up){
+          return api('setProfileImage', {
+            fileId: up.fileId, fileName: file.name, fileSize: file.size,
+            mimeType: mime, proof: up.proof, ownerDrive: true
+          });
+        });
+      }
       return tokenP
         .then(function(){ return findOrCreateUserFolder(state.user.username); })
         .then(function(folderId){
@@ -1807,7 +2678,9 @@ function removeProfileImage(after, btn){
   return runBusy('removeProfileImage', btn, 'Loading...', function(){ return api('removeProfileImage', {}); }).then(function(res){
     if (res.user) state.user = res.user;
     renderHeader();
-    if (fileId && state.driveToken) {
+    if (isOwnerUser()) {
+      toast('Profile image removed from NullAll and the Owner Drive folder. Your text logo is back.');
+    } else if (fileId && state.driveToken) {
       driveFetch('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId),
         {method:'DELETE'}).catch(function(){});
       toast('Profile image removed from NullAll and your Drive. Your text logo is back.');
@@ -1869,11 +2742,19 @@ function renderSettings(){
       '<div class="field"><label for="setBio">Bio</label>' +
       '<textarea id="setBio" maxlength="160" rows="3" placeholder="Tell people about yourself">' +
       esc(u.bio || '') + '</textarea><div class="hint">Maximum 160 characters.</div></div>' +
+      '<div class="field"><label for="setProfileReadme">' + icon('book') + ' Profile README</label>' +
+      '<div class="readme-tabs" role="tablist" aria-label="Profile README editor">' +
+      '<button type="button" class="readme-tab active" id="setPrWriteTab" role="tab" aria-selected="true">Write</button>' +
+      '<button type="button" class="readme-tab" id="setPrPreviewTab" role="tab" aria-selected="false">Preview</button></div>' +
+      '<textarea id="setProfileReadme" maxlength="20000" rows="10" placeholder="# Hi, main ek security researcher hoon">' +
+      esc(u.profileReadme || '') + '</textarea>' +
+      '<div class="readme-preview readme-body hidden" id="setProfileReadmePreview" aria-live="polite"></div>' +
+      '<div class="hint">GitHub profile README ki tarhan profile par sab se upar dikhti hai. Maximum 20000 characters, markdown chalta hai.</div></div>' +
       '<button class="btn btn-red" type="submit">Update profile</button></form>' +
       '<div class="settings-avatar-box"><label>Profile picture</label>' +
       profileAvatar(u, 'lg') +
       '<form id="settingsImageForm"><div class="field">' +
-      '<input type="file" id="settingsImageFile" accept="image/*,.gif,.webp,.png,.jpg,.jpeg,.bmp,.avif,.svg,.ico">' +
+      '<input type="file" id="settingsImageFile" accept="image/*,.heic,.heif,.tif,.tiff">' +
       '<div class="hint">Har kisam ki image: GIF (animated), WebP, PNG, JPG, BMP, AVIF, SVG, ICO. Maximum ' +
       (u.isOwner ? '10' : '5') + ' MB. Saved in your own Drive.</div></div>' +
       '<button class="btn btn-outline" type="submit" id="settingsImageSubmit">' + icon('upload') + 'Upload picture</button>' +
@@ -1952,13 +2833,17 @@ function renderSettings(){
     if (!u.isOwner && (name.length < 2 || name.length > 40)) { toast('Profile name must be 2–40 characters.'); return; }
     if (!u.isOwner && isReservedName(name)) { toast('That profile name is reserved.'); return; }
     runBusy('settingsProfile', e.target.querySelector('button[type="submit"]'), 'Loading...', function(){
-      return api('updateProfile', {profileName:name, bio:$('setBio').value.trim()});
+      return api('updateProfile', {profileName:name, bio:$('setBio').value.trim(),
+        profileReadme:$('setProfileReadme').value});
     }).then(function(res){
       if (res.user) state.user = res.user;
       renderHeader(); renderSettings(); loadTools();
       toast('Profile updated.');
     }).catch(function(err){ toast(err.message); });
   });
+  if ($('setProfileReadme'))
+    bindReadmeTabs($('setProfileReadme'), $('setProfileReadmePreview'),
+      $('setPrWriteTab'), $('setPrPreviewTab'));
   var imf = $('settingsImageForm');
   if (imf) imf.addEventListener('submit', function(e){
     e.preventDefault();
@@ -2043,6 +2928,11 @@ function loadAdmin(){
     }
     $('adminWrap').removeAttribute('aria-busy');
     $('adminWrap').innerHTML =
+      '<div id="adminStatsBox"><div class="loading">Loading platform stats…</div></div>' +
+      '<div class="admin-broadcast"><h3>Announcement to all members</h3>' +
+      '<form id="broadcastForm"><div class="field"><label for="bcText">Message (max 300 characters, din mein max 5)</label>' +
+      '<textarea id="bcText" maxlength="300" placeholder="Sab members ko notice jayega…"></textarea></div>' +
+      '<button class="btn btn-red" type="submit">Send announcement</button></form></div>' +
       '<h3 style="font-size:20px;margin-bottom:12px">Waiting for your decision (' + pending.length + ')</h3>' +
       (pending.length
         ? '<div class="table-wrap"><table class="admin-table"><thead><tr><th>Tool</th><th>Uploader</th><th>Stars / Issues</th><th>Status</th><th>Decision</th></tr></thead><tbody>' +
@@ -2059,7 +2949,9 @@ function loadAdmin(){
             return '<tr><td><b>' + esc(m.profileName) + '</b>' + memberBadge(m) +
               '<br><span style="color:var(--muted)">@' + esc(m.username) + '</span></td>' +
               '<td>' + num(m.toolsCount) + ' tools</td>' +
-              '<td>' + (m.isOwner ? '<span class="badge badge-owner">' + icon('shield') + 'OWNER</span>'
+              '<td>' + (m.suspended ? '<span class="badge badge-suspended">Suspended</span>' +
+                (m.suspendReason ? '<br><span style="color:var(--muted)">' + esc(m.suspendReason) + '</span>' : '') + '<br>' : '') +
+              (m.isOwner ? '<span class="badge badge-owner">' + icon('shield') + 'OWNER</span>'
                 : m.isVip ? '<span class="badge badge-vip">' + icon('star', true) + 'VIP</span><br><span style="color:var(--muted)">until ' + esc(fmtDate(m.vipExpiresAt)) + '</span>'
                 : m.vipExpired ? '<span style="color:var(--muted)">VIP expired</span>'
                 : '<span style="color:var(--muted)">Member</span>') + '</td>' +
@@ -2069,6 +2961,11 @@ function loadAdmin(){
                   ? '<button class="btn btn-red btn-sm" type="button" data-admin-vip="' + esc(m.username) + '" data-vip="1">Renew +30 days</button>' +
                     '<button class="btn btn-outline btn-sm" type="button" data-admin-vip="' + esc(m.username) + '" data-vip="0">Remove VIP</button>'
                   : '<button class="btn btn-red btn-sm" type="button" data-admin-vip="' + esc(m.username) + '" data-vip="1">Activate VIP ($10 / 30 days)</button>') +
+              (!m.isOwner
+                ? (m.suspended
+                  ? '<button class="btn btn-outline btn-sm" type="button" data-admin-unsuspend="' + esc(m.username) + '">Unsuspend</button>'
+                  : '<button class="btn btn-danger btn-sm" type="button" data-admin-suspend="' + esc(m.username) + '">Suspend</button>')
+                : '') +
               '</div></td></tr>';
           }).join('') + '</tbody></table></div>'
         : '<div class="empty"><h3>No members yet</h3><p>Verified members will appear here.</p></div>') +
@@ -2078,7 +2975,41 @@ function loadAdmin(){
           '<div><b>' + esc(r.toolTitle || r.toolId) + '</b><br>' +
           '<span style="color:var(--muted)">Reported by ' + esc(r.profileName || '') + ' @' + esc(r.username) +
           ' · ' + fmtDate(r.createdAt) + '</span></div></div><p>' + esc(r.reason) + '</p></div>';
-      }).join('') : '<div class="empty"><h3>No reports</h3><p>Members have not reported any tool.</p></div>');
+            }).join('') : '<div class="empty"><h3>No reports</h3><p>Members have not reported any tool.</p></div>') +
+      '<h3 style="font-size:20px;margin:30px 0 12px">Recent logs</h3><div id="adminLogsBox"><div class="loading">Loading logs…</div></div>';
+    var bcForm = $('broadcastForm');
+    if (bcForm) bcForm.addEventListener('submit', function(e){
+      e.preventDefault();
+      var text = $('bcText').value.trim();
+      if (!text) { toast('Announcement likho pehle.'); return; }
+      runBusy('broadcast', e.target.querySelector('button[type="submit"]'), 'Loading...', function(){
+        return api('adminBroadcast', {text:text});
+      }).then(function(res){ toast(res.message || 'Announcement bhej diya gaya hai.'); bcForm.reset(); })
+        .catch(function(err){ toast(err.message); });
+    });
+    api('adminStats', {}).then(function(res){
+      var st = res.stats || {}, box = $('adminStatsBox'); if (!box) return;
+      var cells = [['Members',st.members],['Verified',st.verified],['VIP active',st.vipActive],
+        ['Suspended',st.suspended],['Signups today',st.signupsToday],['Tools',st.toolsTotal],
+        ['Approved',st.toolsApproved],['Pending',st.toolsPending],['Removed',st.toolsRemoved],
+        ['New tools today',st.newToolsToday],['Downloads',st.downloadsTotal],['Views',st.viewsTotal],
+        ['Stars',st.stars],['Likes',st.likes],['Open issues',st.issuesOpen],
+        ['Releases',st.releases],['Open reports',st.reportsOpen],['Reviews',st.reviews]];
+      box.innerHTML = '<div class="admin-stats-grid">' + cells.map(function(c){
+        return '<div class="admin-stat"><span>' + esc(c[0]) + '</span><b>' + num(c[1]) + '</b></div>';
+      }).join('') + '</div>';
+    }).catch(function(){ var b=$('adminStatsBox'); if (b) b.innerHTML=''; });
+    api('adminLogs', {}).then(function(res){
+      var box = $('adminLogsBox'); if (!box) return;
+      var logs = res.logs || [];
+      box.innerHTML = logs.length
+        ? '<div class="admin-logs">' + logs.map(function(l){
+            return '<div class="admin-log-row"><span class="admin-log-time">' + esc(fmtDate(l.time)) + '</span>' +
+              '<b>' + esc(l.action) + '</b><span>@' + esc(l.username || '') + '</span>' +
+              '<span class="admin-log-detail">' + esc(l.detail || '') + '</span></div>';
+          }).join('') + '</div>'
+        : '<div class="empty"><h3>No logs yet</h3></div>';
+    }).catch(function(){ var b=$('adminLogsBox'); if (b) b.innerHTML=''; });
   }).catch(function(err){
     $('adminWrap').removeAttribute('aria-busy');
     $('adminWrap').innerHTML = errorBox('Could not load the panel', err, 'data-retry="admin"');
@@ -2113,6 +3044,8 @@ document.addEventListener('click', function(e){
     if (dact === 'notices') openNotices();
     return;
   }
+  var openSet = e.target.closest('[data-open-settings]');
+  if (openSet) { openSettings(openSet.getAttribute('data-open-settings') || 'profile'); return; }
   var nav = e.target.closest('[data-nav]');
   if (nav) {
     var dest = nav.getAttribute('data-nav');
@@ -2125,7 +3058,7 @@ document.addEventListener('click', function(e){
   }
   var sc = e.target.closest('[data-scroll]');
   if (sc) {
-    var target = $(sc.getAttribute('data-scroll'));
+    var target = $(String(sc.getAttribute('data-scroll') || '').replace(/^#/, ''));
     Array.prototype.forEach.call(document.querySelectorAll('.repo-tab,.profile-tab'), function(x){ x.classList.remove('active'); });
     sc.classList.add('active');
     if (target) target.scrollIntoView({behavior:'smooth', block:'start'});
@@ -2153,6 +3086,9 @@ document.addEventListener('click', function(e){
   if ((el = e.target.closest('[data-like]'))) { doLike(el.getAttribute('data-like'), el); return; }
   if ((el = e.target.closest('[data-star]'))) { doStar(el.getAttribute('data-star'), el); return; }
   if ((el = e.target.closest('[data-watch]'))) { doWatch(el.getAttribute('data-watch'), el); return; }
+  if ((el = e.target.closest('[data-file-download]'))) {
+    doDownloadToolFile(el.getAttribute('data-file-download'), el); return;
+  }
   if ((el = e.target.closest('[data-release-download]'))) {
     doReleaseDownload(el.getAttribute('data-release-download'), el); return;
   }
@@ -2196,6 +3132,50 @@ document.addEventListener('click', function(e){
       .catch(function(err){ toast(err.message); });
     return;
   }
+  if ((el = e.target.closest('[data-edit-tool]'))) {
+    var ef = $('editToolForm');
+    if (ef) { ef.classList.toggle('hidden'); if (!ef.classList.contains('hidden')) ef.scrollIntoView({behavior:'smooth', block:'start'}); }
+    return;
+  }
+  if ((el = e.target.closest('[data-edit-cancel]'))) {
+    var ef2 = $('editToolForm'); if (ef2) ef2.classList.add('hidden');
+    return;
+  }
+  if ((el = e.target.closest('[data-delete-own]'))) {
+    if (el.getAttribute('data-confirm') !== '1') {
+      el.setAttribute('data-confirm', '1');
+      el.textContent = 'Tap again to delete';
+      setTimeout(function(){ el.removeAttribute('data-confirm'); el.textContent = 'Delete tool'; }, 3500);
+      return;
+    }
+    runBusy('deleteOwn:'+el.getAttribute('data-delete-own'), el, 'Loading...', function(){
+      return api('deleteOwnTool', {toolId:el.getAttribute('data-delete-own')});
+    }).then(function(res){
+      toast(res.message || 'Tool hata diya gaya hai.');
+      showView('home'); loadTools();
+    }).catch(function(err){ toast(err.message); });
+    return;
+  }
+  if ((el = e.target.closest('[data-admin-suspend]'))) {
+    if (el.getAttribute('data-confirm') !== '1') {
+      el.setAttribute('data-confirm', '1');
+      el.textContent = 'Tap again to suspend';
+      setTimeout(function(){ el.removeAttribute('data-confirm'); el.textContent = 'Suspend'; }, 3500);
+      return;
+    }
+    runBusy('adminSuspend:'+el.getAttribute('data-admin-suspend'), el, 'Loading...', function(){
+      return api('adminSuspend', {username:el.getAttribute('data-admin-suspend'), reason:'Owner ke faisle par'});
+    }).then(function(res){ toast(res.message || 'Member suspend ho gaya hai.'); loadAdmin(); })
+      .catch(function(err){ toast(err.message); });
+    return;
+  }
+  if ((el = e.target.closest('[data-admin-unsuspend]'))) {
+    runBusy('adminUnsuspend:'+el.getAttribute('data-admin-unsuspend'), el, 'Loading...', function(){
+      return api('adminUnsuspend', {username:el.getAttribute('data-admin-unsuspend')});
+    }).then(function(res){ toast(res.message || 'Suspension hata di gayi hai.'); loadAdmin(); })
+      .catch(function(err){ toast(err.message); });
+    return;
+  }
   if ((el = e.target.closest('[data-admin-remove]'))) {
     if (el.getAttribute('data-confirm') !== '1') {
       el.setAttribute('data-confirm', '1');
@@ -2219,13 +3199,33 @@ $('searchForm').addEventListener('submit', function(e){
   loadTools();
 });
 var searchTimer = null;
-$('searchInput').addEventListener('input', function(){
-  state.query = $('searchInput').value.trim();
+function queueSearch(value){
+  state.query = String(value || '').trim();
   if (state.query && $('view-home').classList.contains('hidden')) showView('home');
   clearTimeout(searchTimer);
   setSearchLoading(true);
-  searchTimer = setTimeout(loadTools, 600);
+  searchTimer = setTimeout(loadTools, 350); /* debounce: fast, hang nahi */
+}
+$('searchInput').addEventListener('input', function(){
+  var hero = $('heroSearchInput');
+  if (hero && hero.value !== $('searchInput').value) hero.value = $('searchInput').value;
+  queueSearch($('searchInput').value);
 });
+var heroSearchForm = $('heroSearchForm');
+if (heroSearchForm) {
+  heroSearchForm.addEventListener('submit', function(e){
+    e.preventDefault();
+    $('searchInput').value = $('heroSearchInput').value;
+    state.query = $('heroSearchInput').value.trim();
+    loadTools();
+    var sec = $('toolsSection');
+    if (sec) sec.scrollIntoView({behavior:'smooth', block:'start'});
+  });
+  $('heroSearchInput').addEventListener('input', function(){
+    $('searchInput').value = $('heroSearchInput').value;
+    queueSearch($('heroSearchInput').value);
+  });
+}
 $('footerLogin').addEventListener('click', function(){
   if (state.user) openProfile(state.user.username, state.user.profileName, state.user.isOwner);
   else openAuth('login');
@@ -2312,8 +3312,9 @@ $('loginForm').addEventListener('submit', function(e){
   runBusy('login', e.target.querySelector('button[type="submit"]'), 'Loading... Signing in', function(){
     return api('login', {username:$('liUsername').value.trim().toLowerCase(), password:$('liPassword').value});
   }).then(function(res){
-      if (res.needsVerification) { showVerifyPane(res.username, res.emailHint); return; }
-      afterAuth(res, 'Welcome back, ' + res.user.profileName + '.');
+      if (res.needsVerification) { $('liPassword').value = ''; showVerifyPane(res.username, res.emailHint); return; }
+      var rem = $('liRemember');
+      afterAuth(res, 'Welcome back, ' + res.user.profileName + '.', !rem || rem.checked);
     })
     .catch(function(err){ authError(err.message); });
 });
@@ -2378,6 +3379,8 @@ $('signupForm').addEventListener('submit', function(e){
                    email:email.trim(), password:pw, deviceHash:deviceHash});
     });
   }).then(function(res){
+      $('signupForm').reset();
+      signupStep = 0; updateSignupStep();
       showVerifyPane(res.username || username.trim().toLowerCase(), res.emailHint);
       toast('Account created. Now enter the 20-character OTP sent to your email.');
     })
@@ -2448,6 +3451,7 @@ $('recoverForm2').addEventListener('submit', function(e){
   runBusy('recoverReset', e.target.querySelector('button[type="submit"]'), 'Loading...', function(){
     return api('recoverReset', {username:state.recoverUsername, code:code, newPassword:pw});
   }).then(function(){
+      $('recoverForm1').reset(); $('recoverForm2').reset();
       $('recoverForm2').classList.add('hidden');
       $('recoverForm1').classList.remove('hidden');
       switchAuthTab('login');
@@ -2477,24 +3481,326 @@ $('copyShareBtn').addEventListener('click', function(){
   } else toast('Select the link and copy it manually.');
 });
 
-/* ---------------- upload flow ---------------- */
-/* Connect Drive buttons (upload page, dashboard, menu) are handled
-   by the global [data-connect-drive] click routing below. */
-$('upFile').addEventListener('change', function(){
-  var f = $('upFile').files[0];
-  if (!f) return;
-  if (f.size > MAX_FILE) {
-    $('fileHint').textContent = 'That file is ' + fmtSize(f.size) + ' — over the 1 GB limit. Choose a smaller file.';
-    $('upFile').value = '';
-    return;
+/* ---------------- multi-file upload (GitHub style) ----------------
+   Ek saath 10,000 files tak, folder drag & drop structure ke saath,
+   kul 1 GB. Pehli file se tool create hota hai (createTool), baaki
+   ek ek karke addToolFile se judti hain. Ek fail ho to baaki nahi
+   rukti; fail wali par Retry hai. List capped render hoti hai
+   (pehli 200 + count) taake 10,000 files par page hang na ho. */
+var MAX_UPLOAD_FILES = 10000;
+var UPLOAD_LIST_CAP = 200;
+var uploadItems = [];       /* {id,file,path,status,progress,error} */
+var uploadItemSeq = 0;
+var uploadShowLimit = UPLOAD_LIST_CAP;
+var uploadToolId = '';      /* createTool ke baad set; retry isi par */
+var uploadMeta = null;      /* createTool ke fields, retry ke liye */
+var uploadRunning = false;
+
+function sanitizeUploadPath(rawPath, fallbackName){
+  var parts = String(rawPath || fallbackName || 'file')
+    .replace(/\\/g, '/').split('/');
+  var clean = [];
+  parts.forEach(function(part){
+    part = part.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+    if (!part || part === '.' || part === '..') return;
+    clean.push(part);
+  });
+  return clean.join('/') || 'file';
+}
+function uploadTotalSize(){
+  return uploadItems.reduce(function(sum, it){ return sum + it.file.size; }, 0);
+}
+function syncUploadDropZoneText(){
+  var input = $('upFile');
+  if (!input) return;
+  var zone = input.closest ? input.closest('.dropzone') : null;
+  var text = zone ? zone.querySelector('.dropzone-text') : null;
+  if (!text) return;
+  zone.classList.toggle('has-file', uploadItems.length > 0);
+  text.innerHTML = uploadItems.length
+    ? icon('check') + '<span>' + uploadItems.length + ' file(s) ready</span><small>' +
+      esc(fmtSize(uploadTotalSize())) + ' / 1 GB — aur drop karo ya click karke aur chuno.</small>'
+    : icon('upload') + '<span>' + esc(dropZoneLabel(input)) + '</span>' +
+      '<small>' + esc(dropZoneSub(input)) + '</small>';
+}
+function addUploadFiles(entries){
+  /* entries: [{file, path}] */
+  var added = 0, skippedEmpty = 0, overLimit = 0;
+  entries.forEach(function(en){
+    if (!en || !en.file) return;
+    if (!en.file.size) { skippedEmpty++; return; }
+    if (uploadItems.length >= MAX_UPLOAD_FILES) { overLimit++; return; }
+    uploadItems.push({
+      id: ++uploadItemSeq, file: en.file,
+      path: sanitizeUploadPath(en.path, en.file.name),
+      status: 'queued', progress: 0, error: ''
+    });
+    added++;
+  });
+  if (overLimit) {
+    toast('Limit poori ho gayi: ek tool mein zyada se zyada 10,000 files. ' +
+      overLimit + ' file(s) add nahi huin.');
+    var errBox = $('uploadError');
+    if (errBox) errBox.innerHTML = '<div class="form-error">Ek tool mein zyada se zyada <b>10,000 files</b> ho sakti hain. ' +
+      overLimit + ' extra file(s) add nahi huin — pehle kuch files remove karo, phir add karo.</div>';
   }
-  var danger = /\.(exe|scr|bat|cmd|com|msi|ps1|vbs|js|jar|apk|dmg|sh|html|htm|svg|hta|lnk|dll|ocx|cpl|inf|reg|iso|img|wsf|jse|mjs|cjs|xhtml|shtml|php|asp|aspx|jsp)$/i.test(f.name);
-  $('fileHint').textContent = f.name + ' · ' + fmtSize(f.size) + ' — ready. It will be saved in your own Google Drive.' +
-    (danger ? ' Warning: this is an executable-type file. It will carry a warning badge and the Owner will review it.' : '');
+  if (skippedEmpty)
+    toast(skippedEmpty + ' khaali (0 byte) file(s) skip ho gayin.');
+  if (added && uploadTotalSize() > MAX_FILE)
+    toast('Kul size 1 GB se zyada ho gaya hai (' + fmtSize(uploadTotalSize()) +
+      '). Upload se pehle kuch files remove karo.');
+  renderUploadFileList();
+  syncUploadDropZoneText();
+  return added;
+}
+function uploadStatusLabel(it){
+  if (it.status === 'done') return 'Done';
+  if (it.status === 'uploading') return 'Uploading ' + it.progress + '%';
+  if (it.status === 'failed') return 'Failed';
+  return 'Queued';
+}
+function renderUploadFileList(){
+  var box = $('uploadFileList');
+  if (!box) return;
+  if (!uploadItems.length) { box.innerHTML = ''; return; }
+  var total = uploadTotalSize();
+  var shown = uploadItems.slice(0, uploadShowLimit);
+  var html = '<div class="upload-list-head"><b>' + uploadItems.length +
+    (uploadItems.length === 1 ? ' file' : ' files') + '</b><span>' +
+    fmtSize(total) + ' / 1 GB total</span>' +
+    (total > MAX_FILE ? '<span class="upload-over">1 GB se zyada — kuch files remove karo</span>' : '') +
+    '<button class="btn btn-outline btn-sm" type="button" id="uploadClearAll">Remove all</button></div>' +
+    '<ul class="upload-list">';
+  shown.forEach(function(it){
+    html += '<li class="upload-row" id="upRow-' + it.id + '">' +
+      '<span class="upload-row-name" title="' + esc(it.path) + '">' + esc(it.path) + '</span>' +
+      '<span class="upload-row-size">' + fmtSize(it.file.size) + '</span>' +
+      '<span class="upload-row-status status-' + it.status + '">' +
+        esc(it.status === 'failed' && it.error ? it.error : uploadStatusLabel(it)) + '</span>' +
+      '<span class="upload-row-bar"><span style="width:' +
+        (it.status === 'done' ? 100 : it.progress) + '%"></span></span>' +
+      (it.status === 'failed'
+        ? '<button class="btn btn-outline btn-sm" type="button" data-upload-retry="' + it.id + '">Retry</button>' : '') +
+      (it.status === 'uploading'
+        ? '' : '<button class="btn btn-outline btn-sm" type="button" data-upload-remove="' + it.id +
+          '" aria-label="Remove ' + esc(it.path) + '">Remove</button>') +
+      '</li>';
+  });
+  html += '</ul>';
+  if (uploadItems.length > shown.length) {
+    html += '<p class="hint">Pehli ' + shown.length + ' files dikhai ja rahi hain — kul ' +
+      uploadItems.length + ' files hain (page fast rakhne ke liye list capped hai). ' +
+      '<button class="auth-link" type="button" id="uploadShowMore">Aur dikhao</button></p>';
+  }
+  box.innerHTML = html;
+  var clearBtn = $('uploadClearAll');
+  if (clearBtn) clearBtn.addEventListener('click', function(){
+    if (uploadRunning) { toast('Upload chal raha hai — pehle usay mukammal honay do.'); return; }
+    uploadItems = []; uploadToolId = ''; uploadMeta = null;
+    uploadShowLimit = UPLOAD_LIST_CAP;
+    renderUploadFileList(); syncUploadHint();
+  });
+  var moreBtn = $('uploadShowMore');
+  if (moreBtn) moreBtn.addEventListener('click', function(){
+    uploadShowLimit += 500; renderUploadFileList();
+  });
+  Array.prototype.forEach.call(box.querySelectorAll('[data-upload-remove]'), function(b){
+    b.addEventListener('click', function(){
+      var id = Number(b.getAttribute('data-upload-remove'));
+      uploadItems = uploadItems.filter(function(it){ return it.id !== id; });
+      renderUploadFileList(); syncUploadHint();
+    });
+  });
+  Array.prototype.forEach.call(box.querySelectorAll('[data-upload-retry]'), function(b){
+    b.addEventListener('click', function(){
+      var id = Number(b.getAttribute('data-upload-retry'));
+      var it = uploadItems.filter(function(x){ return x.id === id; })[0];
+      if (it) { it.status = 'queued'; it.error = ''; it.progress = 0; }
+      renderUploadFileList();
+      runUploadQueue();
+    });
+  });
+}
+function syncUploadHint(){
+  var hint = $('fileHint');
+  if (!hint) return;
+  hint.textContent = uploadItems.length
+    ? uploadItems.length + ' file(s) ready — kul ' + fmtSize(uploadTotalSize()) +
+      ' / 1 GB. Aur files ya folder bhi drop kar sakte ho (limit 10,000).'
+    : 'Drag & drop files or a whole folder here, or click to choose files. Everything goes straight from your browser into your own Google Drive.';
+}
+function updateUploadRow(it){
+  var row = $('upRow-' + it.id);
+  if (!row) return;
+  var bar = row.querySelector('.upload-row-bar span');
+  if (bar) bar.style.width = (it.status === 'done' ? 100 : it.progress) + '%';
+  var st = row.querySelector('.upload-row-status');
+  if (st) {
+    st.className = 'upload-row-status status-' + it.status;
+    st.textContent = it.status === 'failed' && it.error ? it.error : uploadStatusLabel(it);
+  }
+}
+function overallUploadProgress(){
+  var total = uploadTotalSize();
+  if (!total) return 0;
+  var doneBytes = uploadItems.reduce(function(sum, it){
+    if (it.status === 'done') return sum + it.file.size;
+    if (it.status === 'uploading') return sum + it.file.size * it.progress / 100;
+    return sum;
+  }, 0);
+  return Math.min(100, Math.round(doneBytes / total * 100));
+}
+/* Ek file Drive mein bhejo (Owner: backend Drive, member: apni
+   Drive + proof), phir backend mein register karo. Pehli kamyab
+   file createTool se tool banati hai, baaki addToolFile se. */
+function uploadOneItem(it, folderId){
+  it.status = 'uploading'; it.progress = 0; it.error = '';
+  updateUploadRow(it);
+  var onProgress = function(p){
+    it.progress = p;
+    updateUploadRow(it);
+    setProgress(overallUploadProgress(),
+      'Uploading ' + it.path + ' — ' + p + '%');
+  };
+  var driveP;
+  if (isOwnerUser()) {
+    driveP = ownerUpload(it.file, 'tool', onProgress, it.path)
+      .then(function(up){
+        return {fileId:up.fileId, proof:up.proof, ownerDrive:true};
+      });
+  } else {
+    driveP = getUploadProof('tool').then(function(proof){
+      return resumableUpload(it.file, folderId, onProgress,
+        {nullallProof: proof}, it.path)
+        .then(function(fileId){ return {fileId:fileId, proof:proof}; });
+    }).then(function(up){
+      return makeFileAnyoneReader(up.fileId).then(function(){ return up; });
+    });
+  }
+  return driveP.then(function(up){
+    if (!uploadToolId) {
+      var meta = uploadMeta || {};
+      return api('createTool', {
+        title:meta.title, category:meta.category,
+        description:meta.description, readme:meta.readme,
+        addReadme:meta.addReadme, topics:meta.topics,
+        language:meta.language, license:meta.license,
+        version:meta.version, visibility:meta.visibility,
+        fileId:up.fileId, fileName:it.path, fileSize:it.file.size,
+        proof:up.proof, ownerDrive:!!up.ownerDrive
+      }).then(function(res){
+        uploadToolId = String(res.toolId || (res.tool && res.tool.id) || res.id || '');
+        if (!uploadToolId && uploadItems.length > 1)
+          throw new Error('Tool ban gaya lekin backend ne tool code nahi diya, is liye baaki files add nahi ho sakin. Owner ko batao.');
+      });
+    }
+    return api('addToolFile', {
+      toolId:uploadToolId, fileId:up.fileId, fileName:it.path,
+      fileSize:it.file.size, proof:up.proof, ownerDrive:!!up.ownerDrive
+    });
+  }).then(function(){
+    it.status = 'done'; it.progress = 100;
+    updateUploadRow(it);
+    setProgress(overallUploadProgress(), 'Uploaded ' + it.path);
+  });
+}
+function runUploadQueue(){
+  if (uploadRunning) return Promise.resolve();
+  if (!uploadItems.length) return Promise.resolve();
+  uploadRunning = true;
+  var submitBtn = $('uploadSubmit');
+  if (submitBtn) setBtnLoading(submitBtn, true, 'Loading... Uploading');
+  $('uploadProgress').classList.remove('hidden');
+  var folderP = isOwnerUser()
+    ? Promise.resolve('')
+    : ensureDriveToken().then(function(){
+        return findOrCreateUserFolder(state.user.username);
+      });
+  return folderP.then(function(folderId){
+    var chain = Promise.resolve();
+    uploadItems.forEach(function(it){
+      chain = chain.then(function(){
+        if (it.status === 'done') return;
+        /* Tool abhi nahi bana aur pehli koshish fail hui to baaki
+           queued rehti hain — Retry se wahin se dobara chalega. */
+        if (!uploadToolId && uploadItems.some(function(x){
+          return x.status === 'failed';
+        })) return;
+        return uploadOneItem(it, folderId).catch(function(err){
+          it.status = 'failed';
+          it.error = (err && err.message) || 'Upload failed.';
+          updateUploadRow(it);
+          renderUploadFileList();
+        });
+      });
+    });
+    return chain;
+  }).then(function(){
+    uploadRunning = false;
+    if (submitBtn) setBtnLoading(submitBtn, false);
+    renderUploadFileList();
+    var failed = uploadItems.filter(function(it){ return it.status === 'failed'; });
+    var doneCount = uploadItems.filter(function(it){ return it.status === 'done'; }).length;
+    if (!failed.length && doneCount === uploadItems.length && uploadToolId) {
+      $('uploadProgress').classList.add('hidden');
+      toast(state.user && state.user.isOwner
+        ? 'Tool published with ' + doneCount + ' file(s).'
+        : state.user && state.user.isVip
+          ? 'VIP tool uploaded (' + doneCount + ' file(s)). It is first in the Owner review queue.'
+          : 'Tool uploaded (' + doneCount + ' file(s)). It will become public after the Owner reviews and approves it.');
+      uploadItems = []; uploadToolId = ''; uploadMeta = null;
+      uploadShowLimit = UPLOAD_LIST_CAP;
+      $('uploadForm').reset();
+      var rf = $('upReadmeField'); if (rf) rf.classList.remove('hidden');
+      syncVipUploadOption(); renderUploadFileList(); syncUploadHint();
+      showView('home'); loadTools(); loadMyTools();
+    } else if (failed.length) {
+      setProgress(overallUploadProgress(),
+        doneCount + ' of ' + uploadItems.length + ' files uploaded — ' +
+        failed.length + ' failed. Fail wali file par Retry dabao, baaki mehfooz hain.');
+      if (submitBtn) submitBtn.textContent = 'Retry failed files';
+      toast(failed.length + ' file(s) fail huin — Retry dabao. Baaki files upload ho chuki hain, dobara nahi jayengi.');
+    }
+  }).catch(function(err){
+    uploadRunning = false;
+    if (submitBtn) setBtnLoading(submitBtn, false);
+    $('uploadError').innerHTML = '<div class="form-error">' + esc(err.message || 'Upload failed.') + '</div>';
+  });
+}
+$('upFile').addEventListener('change', function(){
+  var files = Array.prototype.slice.call($('upFile').files || []);
+  if (!files.length) return;
+  $('upFile').value = '';
+  addUploadFiles(files.map(function(f){
+    return {file:f, path:f.webkitRelativePath || f.name};
+  }));
+  syncUploadHint();
 });
+var upFolderBtn = $('upFolderBtn'), upFolderInput = $('upFolder');
+if (upFolderBtn && upFolderInput) {
+  upFolderBtn.addEventListener('click', function(){ upFolderInput.click(); });
+  upFolderInput.addEventListener('change', function(){
+    var files = Array.prototype.slice.call(upFolderInput.files || []);
+    upFolderInput.value = '';
+    addUploadFiles(files.map(function(f){
+      return {file:f, path:f.webkitRelativePath || f.name};
+    }));
+    syncUploadHint();
+  });
+}
 $('uploadForm').addEventListener('submit', function(e){
   e.preventDefault();
   if (!requireLogin('upload tools')) return;
+  /* Tool ban chuka hai aur kuch files fail hain: submit = retry,
+     naya tool nahi banta. */
+  if (uploadToolId || uploadItems.some(function(it){ return it.status === 'failed'; })) {
+    uploadItems.forEach(function(it){
+      if (it.status === 'failed') { it.status = 'queued'; it.error = ''; it.progress = 0; }
+    });
+    renderUploadFileList();
+    runUploadQueue();
+    return;
+  }
   var title = $('upTitle').value.trim(),
       category = $('upCategory').value,
       description = $('upDesc').value.trim(),
@@ -2503,8 +3809,8 @@ $('uploadForm').addEventListener('submit', function(e){
       language = $('upLanguage').value.trim(),
       license = $('upLicense').value,
       version = $('upVersion').value.trim().replace(/^v/i, '') || '1.0.0',
-      visibility = $('upVisibility').value,
-      file = $('upFile').files[0];
+      visibility = (document.querySelector('input[name="upVisibility"]:checked') || {}).value || 'public',
+      addReadme = $('upAddReadme') ? $('upAddReadme').checked : true;
   function fail(msg){ $('uploadError').innerHTML = '<div class="form-error">' + esc(msg) + '</div>'; }
   $('uploadError').innerHTML = '';
   if (!title) return fail('Please give your tool a title.');
@@ -2514,67 +3820,19 @@ $('uploadForm').addEventListener('submit', function(e){
   var topicList = topics ? topics.split(',').map(function(x){ return x.trim(); }).filter(Boolean) : [];
   if (topicList.length > 8) return fail('Zyada se zyada 8 topics do.');
   if (visibility === 'followers' && !(state.user && (state.user.isVip || state.user.isOwner)))
-    return fail('Followers-only private tools are a VIP feature.');
-  if (!file) return fail('Please choose the tool file. Maximum size is 1 GB.');
-  if (file.size === 0) return fail('That file is empty. Choose the real tool file.');
-  if (file && file.size > MAX_FILE) return fail('That file is over the 1 GB limit.');
-
-  var submitBtn = $('uploadSubmit');
-  if (busyKeys['uploadTool']) return;
-  busyKeys['uploadTool'] = true;
-  setBtnLoading(submitBtn, true, 'Loading... Uploading 0%');
-
-  function finish(fileId, fileName, fileSize, proof){
-    setProgress(100, 'Saving project details…'); submitBtn.innerHTML = spinnerHtml('Loading... Saving');
-    return api('createTool', {title:title, category:category, description:description,
-      readme:readme, topics:topics, language:language, license:license,
-      version:version, visibility:visibility, fileId:fileId, fileName:fileName, fileSize:fileSize,
-      proof:proof});
-  }
-  function done(res){
-    delete busyKeys['uploadTool'];
-    setBtnLoading(submitBtn, false);
-    $('uploadForm').reset();
-    $('uploadProgress').classList.add('hidden');
-    $('fileHint').textContent = 'The file goes straight from your browser into your own Google Drive.';
-    toast(state.user && state.user.isOwner
-      ? 'Tool published.'
-      : state.user && state.user.isVip
-        ? 'VIP tool uploaded. It is first in the Owner review queue.'
-        : 'Tool uploaded. It will become public after the Owner reviews and approves it.');
-    showView('home'); loadTools(); loadMyTools();
-  }
-  function failed(err){
-    delete busyKeys['uploadTool'];
-    setBtnLoading(submitBtn, false);
-    if (err && err.drive) submitBtn.textContent = 'Connect Drive & Upload';
-    $('uploadProgress').classList.add('hidden');
-    fail(err.message || 'Upload failed. Please try again.');
-  }
-
-  if (!driveTokenValid()) fail('Drive is not connected yet — connecting now. Allow the Google popup, then your upload will continue.');
-  var start = ensureDriveToken();
-  start.then(function(){
-    $('uploadError').innerHTML = '';
-    setProgress(2, 'Finding your folder in your Drive…');
-    return findOrCreateUserFolder(state.user.username);
-  }).then(function(folderId){
-    setProgress(4, 'Starting the upload check…');
-    /* Ownership proof: backend challenge -> file ke Drive properties mein */
-    return getUploadProof('tool').then(function(proof){
-      setProgress(5, 'Uploading into your Drive… keep this tab open.');
-      return resumableUpload(file, folderId, function(p){
-        setProgress(Math.max(5, p), 'Uploading into your Drive… keep this tab open.');
-        submitBtn.innerHTML = spinnerHtml('Loading... Uploading ' + Math.max(5, p) + '%');
-      }, {nullallProof: proof}).then(function(fileId){ return {fileId:fileId, proof:proof}; });
-    });
-  }).then(function(up){
-    setProgress(98, 'Setting the download permission…');
-    return makeFileAnyoneReader(up.fileId).then(function(){ return up; });
-  }).then(function(up){
-    /* Only the file code + proof go to the backend — never a user-typed link. */
-    return finish(up.fileId, file.name, file.size, up.proof);
-  }).then(done).catch(failed);
+    return fail('Followers-only tools are a VIP feature — your followers can see them, guests and non-followers cannot.');
+  if (!uploadItems.length)
+    return fail('Please add at least one tool file. Drag & drop files or a folder, or click to choose. Limit: 10,000 files, 1 GB total.');
+  if (uploadItems.length > MAX_UPLOAD_FILES)
+    return fail('Ek tool mein zyada se zyada 10,000 files ho sakti hain.');
+  if (uploadTotalSize() > MAX_FILE)
+    return fail('Kul size ' + fmtSize(uploadTotalSize()) + ' hai — 1 GB total limit se zyada. Kuch files remove karo.');
+  uploadMeta = {title:title, category:category, description:description,
+    readme:readme, addReadme:addReadme, topics:topics, language:language,
+    license:license, version:version, visibility:visibility};
+  if (!isOwnerUser() && !driveTokenValid())
+    fail('Drive is not connected yet — connecting now. Allow the Google popup, then your upload will continue.');
+  runUploadQueue();
 });
 
 /* ---------------- paste & shortcut rules ----------------
@@ -2639,11 +3897,8 @@ function applyTheme(t){
   if (meta) meta.setAttribute('content', (t === 'dark') ? 'dark' : 'light');
   /* Favicon follows the theme: black logo on white, white logo on black. */
   try {
-    var v = getComputedStyle(document.documentElement)
-      .getPropertyValue(t === 'dark' ? '--logo-white' : '--logo-black').trim();
-    var m = v.match(/url\(["']?(data:[^"')]+)["']?\)/);
     var fav = $('favicon');
-    if (m && fav) fav.setAttribute('href', m[1]);
+    if (fav) fav.setAttribute('href', t === 'dark' ? 'logo-white.png' : 'logo-black.png');
   } catch(e){}
 }
 function syncThemeLabels(){
@@ -2725,7 +3980,44 @@ function fxCountUp(){
   }
 }
 
+function initCinematic(){
+  /* Scroll progress bar + back-to-top + section accent shift.
+     Passive scroll + rAF throttle: fast, hang nahi hota. */
+  var bar = $('scrollProgress'), top = $('backToTop'), ticking = false;
+  function onScroll(){
+    if (ticking) return; ticking = true;
+    requestAnimationFrame(function(){
+      ticking = false;
+      var y = window.scrollY || 0;
+      var max = document.documentElement.scrollHeight - window.innerHeight;
+      if (bar) bar.style.width = (max > 0 ? Math.min(100, y / max * 100) : 0) + '%';
+      if (top) top.classList.toggle('visible', y > 700);
+    });
+  }
+  window.addEventListener('scroll', onScroll, {passive:true});
+  onScroll();
+  if (top) top.addEventListener('click', function(){
+    var reduce = window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({top:0, behavior: reduce ? 'auto' : 'smooth'});
+  });
+  try {
+    var so = new IntersectionObserver(function(entries){
+      var best = null;
+      entries.forEach(function(e){
+        if (e.isIntersecting &&
+            (!best || e.intersectionRatio > best.intersectionRatio)) best = e;
+      });
+      if (best) document.documentElement.setAttribute(
+        'data-accent', best.target.getAttribute('data-accent') || 'red');
+    }, {rootMargin:'-20% 0px -60% 0px', threshold:[0, .1, .3]});
+    Array.prototype.forEach.call(
+      document.querySelectorAll('[data-accent]'),
+      function(el){ so.observe(el); });
+  } catch (e) { /* purana browser: red accent hi rahega */ }
+}
 function initFx(){
+  initCinematic();
   fxRipple();
   try {
     var mo = new MutationObserver(function(){
@@ -2739,7 +4031,8 @@ function initFx(){
   document.addEventListener('click', function(ev){
     var el = ev.target && ev.target.closest ? ev.target.closest('[data-scroll]') : null;
     if (!el) return;
-    var target = document.querySelector(el.getAttribute('data-scroll') || '');
+    var rawTarget = String(el.getAttribute('data-scroll') || '').replace(/^#/, '');
+    var target = rawTarget ? document.getElementById(rawTarget) : null;
     if (target && target.scrollIntoView) target.scrollIntoView({behavior: 'smooth', block: 'start'});
   });
   fxStagger();
@@ -2756,13 +4049,69 @@ function dropZoneLabel(input){
     return 'Drag & drop your profile image here, or click to choose it';
   if (input.id === 'relFile')
     return 'Drag & drop the new version file here, or click to choose it';
+  if (input.id === 'upFile')
+    return 'Drag & drop files or a whole folder here, or click to choose files';
   return 'Drag & drop your tool file here, or click to choose it';
+}
+function dropZoneSub(input){
+  return input.id === 'upFile'
+    ? 'Up to 10,000 files · 1 GB total · folder structure rehta hai'
+    : 'One file at a time';
+}
+/* Folder drop: webkitGetAsEntry se poora tree, path ke saath.
+   readEntries batch mein aata hai — khaali batch tak parho. */
+function collectDroppedEntries(dataTransfer){
+  var items = dataTransfer && dataTransfer.items;
+  var entries = [];
+  if (items) {
+    for (var i = 0; i < items.length; i++) {
+      var en = items[i].webkitGetAsEntry && items[i].webkitGetAsEntry();
+      if (en) entries.push(en);
+    }
+  }
+  if (!entries.length) {
+    var files = Array.prototype.slice.call((dataTransfer && dataTransfer.files) || []);
+    return Promise.resolve(files.map(function(f){
+      return {file:f, path:f.webkitRelativePath || f.name};
+    }));
+  }
+  var out = [];
+  function walk(entry, prefix){
+    return new Promise(function(resolve){
+      if (entry.isFile) {
+        entry.file(function(f){
+          out.push({file:f, path:prefix + entry.name});
+          resolve();
+        }, function(){ resolve(); });
+      } else if (entry.isDirectory) {
+        var reader = entry.createReader();
+        var readBatch = function(){
+          reader.readEntries(function(batch){
+            if (!batch.length) { resolve(); return; }
+            var chain = Promise.resolve();
+            Array.prototype.forEach.call(batch, function(child){
+              chain = chain.then(function(){
+                return walk(child, prefix + entry.name + '/');
+              });
+            });
+            chain.then(readBatch);
+          }, function(){ resolve(); });
+        };
+        readBatch();
+      } else resolve();
+    });
+  }
+  var chain = Promise.resolve();
+  entries.forEach(function(en){
+    chain = chain.then(function(){ return walk(en, ''); });
+  });
+  return chain.then(function(){ return out; });
 }
 function dropFileProblem(input, file){
   if (!file) return 'No file was dropped.';
   if (input.id === 'profileImageFile' || input.id === 'settingsImageFile') {
     if (!profileImageMime(file))
-      return 'Profile image sirf asal image ho sakti hai: GIF, WebP, PNG, JPG, BMP, AVIF, SVG ya ICO.';
+      return 'Profile image sirf asal image ho sakti hai: PNG, JPG, GIF, WebP, BMP, AVIF, SVG, ICO, TIFF ya HEIC/HEIF.';
     var limit = (state.user && state.user.isOwner) ? 10 * 1024 * 1024 : 5 * 1024 * 1024;
     if (!file.size || file.size > limit)
       return 'Profile image maximum ' + fmtSize(limit) + ' ho sakti hai.';
@@ -2783,19 +4132,28 @@ function enhanceDropZone(input){
   var text = document.createElement('div');
   text.className = 'dropzone-text';
   text.innerHTML = icon('upload') + '<span>' + esc(dropZoneLabel(input)) + '</span>' +
-    '<small>One file at a time</small>';
+    '<small>' + esc(dropZoneSub(input)) + '</small>';
   input.parentNode.insertBefore(zone, input);
   zone.appendChild(text);
   zone.appendChild(input);
   input.classList.add('dropzone-input');
   function showFile(){
+    if (input.id === 'upFile') {
+      zone.classList.toggle('has-file', uploadItems.length > 0);
+      text.innerHTML = uploadItems.length
+        ? icon('check') + '<span>' + uploadItems.length + ' file(s) ready</span><small>' +
+          esc(fmtSize(uploadTotalSize())) + ' / 1 GB — aur drop karo ya click karke aur chuno.</small>'
+        : icon('upload') + '<span>' + esc(dropZoneLabel(input)) + '</span>' +
+          '<small>' + esc(dropZoneSub(input)) + '</small>';
+      return;
+    }
     var f = input.files && input.files[0];
     zone.classList.toggle('has-file', !!f);
     text.innerHTML = f
       ? icon('check') + '<span>' + esc(f.name) + '</span><small>' + esc(fmtSize(f.size)) +
         ' — ready. Drop another file or click to change it.</small>'
       : icon('upload') + '<span>' + esc(dropZoneLabel(input)) + '</span>' +
-        '<small>One file at a time</small>';
+        '<small>' + esc(dropZoneSub(input)) + '</small>';
   }
   input.addEventListener('change', showFile);
   zone.addEventListener('click', function(e){
@@ -2819,6 +4177,14 @@ function enhanceDropZone(input){
   zone.addEventListener('drop', function(e){
     e.preventDefault(); e.stopPropagation();
     zone.classList.remove('drag-over');
+    if (input.id === 'upFile') {
+      collectDroppedEntries(e.dataTransfer).then(function(entries){
+        if (!entries.length) { toast('Koi file nahi mili — files ya folder drop karo.'); return; }
+        addUploadFiles(entries);
+        syncUploadHint(); showFile();
+      });
+      return;
+    }
     var files = e.dataTransfer && e.dataTransfer.files;
     if (!files || !files.length) return;
     if (files.length > 1) { toast('One file at a time — drop a single file.'); return; }
@@ -2859,9 +4225,7 @@ function initDropZones(){
 }
 
 /* ---------------- README editor: Write / Preview (GitHub style) -- */
-function initReadmeEditor(){
-  var ta = $('upReadme'), preview = $('upReadmePreview');
-  var writeTab = $('readmeWriteTab'), previewTab = $('readmePreviewTab');
+function bindReadmeTabs(ta, preview, writeTab, previewTab){
   if (!ta || !preview || !writeTab || !previewTab) return;
   function show(previewMode){
     writeTab.classList.toggle('active', !previewMode);
@@ -2879,8 +4243,46 @@ function initReadmeEditor(){
   writeTab.addEventListener('click', function(){ show(false); ta.focus(); });
   previewTab.addEventListener('click', function(){ show(true); });
 }
+function initReadmeEditor(){
+  bindReadmeTabs($('upReadme'), $('upReadmePreview'),
+    $('readmeWriteTab'), $('readmePreviewTab'));
+  /* Add a README checkbox: band ho to editor chhup jata hai. */
+  var addReadme = $('upAddReadme'), readmeField = $('upReadmeField');
+  if (addReadme && readmeField) {
+    var sync = function(){ readmeField.classList.toggle('hidden', !addReadme.checked); };
+    addReadme.addEventListener('change', sync); sync();
+  }
+  /* Tool name availability (GitHub create-repository jaisa). */
+  var title = $('upTitle'), hint = $('upTitleHint'), timer = null, seq = 0;
+  if (title && hint) {
+    title.addEventListener('input', function(){
+      syncToolNamePath();
+      clearTimeout(timer);
+      var name = title.value.trim();
+      if (!name) {
+        hint.innerHTML = 'Great tool names are short and memorable. Your tool will live at <b id="upTitlePath"></b>.';
+        syncToolNamePath(); return;
+      }
+      if (!state.user) {
+        hint.textContent = 'Log in to check if this name is available.';
+        return;
+      }
+      hint.textContent = 'Checking availability…';
+      var my = ++seq;
+      timer = setTimeout(function(){
+        api('checkToolName', {title:name}).then(function(res){
+          if (my !== seq) return;
+          hint.innerHTML = res.available
+            ? '<span class="name-ok">✓ ' + esc(name) + ' is available.</span>'
+            : '<span class="name-taken">✕ ' + esc(res.reason || 'Ye naam pehle se hai.') + '</span>';
+        }).catch(function(){ if (my === seq) hint.textContent = ''; });
+      }, 450);
+    });
+  }
+}
 
 function init(){
+  initAvatarFallback();
   initFx();
   initDropZones();
   initReadmeEditor();
@@ -2916,10 +4318,28 @@ function init(){
   function openShared(){ if (sharedToolId) openTool(sharedToolId); }
   loadTools().then(openShared);
   if (state.token && BACKEND_CONNECTED) {
-    api('me', {}).then(function(res){
-      state.user = res.user; renderHeader(); loadTools(); loadNotices(); loadMyTools();
-      if (window.location.hash === '#settings') openSettings();
-    }).catch(function(){ setSession('', null); });
+    /* Refresh par sign-in barqarar: token backend se verify karo.
+       Sirf asal auth error (session khatam / doosri device) par
+       sign-out karo; network/timeout par token rakho aur ek dafa
+       dobara try karo taake refresh par bar bar sign-in na karna pare. */
+    var restoreTry = function(attempt){
+      api('me', {}).then(function(res){
+        state.user = res.user; renderHeader(); loadTools(); loadNotices(); loadMyTools();
+        if (window.location.hash === '#settings') openSettings();
+      }).catch(function(err){
+        if (isAuthError(err)) {
+          setSession('', null);
+          if (/doosri device/i.test(err.message || '')) {
+            openAuth('login', err.message);
+          }
+        } else if (attempt < 1) {
+          setTimeout(function(){ restoreTry(attempt + 1); }, 1500);
+        } else {
+          toast('Connection slow hai — sign-in save hai, page refresh karne par wapas aa jayega.');
+        }
+      });
+    };
+    restoreTry(0);
   } else if (state.token) {
     setSession('', null);
   }
